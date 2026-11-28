@@ -9,6 +9,8 @@ set -euo pipefail
 ROOT="$TESTS_DIR/.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 M="$PY $ROOT/scripts/mutate.py"
+# mutate.py appends its leftover-processes line to $GITHUB_STEP_SUMMARY: only TEST 8's real run writes CI's summary.
+STEP_SUMMARY=${GITHUB_STEP_SUMMARY:-}; unset GITHUB_STEP_SUMMARY
 VER=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' "$ROOT/bin/agentbus")   # the line most entries below mutate
 [ -n "$VER" ] || fail "no __version__ line in bin/agentbus"
 # Test files the harness runs. Each passes on the real bin/agentbus; ones that "see the mutation" fail when the copy
@@ -55,6 +57,88 @@ entry "crash" "$T/nofail.sh" "$F" 1 "x"
 entry "slow" "$T/slow.sh" "$F" 1 "x"
 [ "$(MUTATE_TIMEOUT=2 status slow)" = 1 ] && grep -q '^TIMEOUT slow: ' "$T/out" && ! grep -q '^KILLED' "$T/out" || fail "a timeout counted as a kill: $(cat "$T/out")"
 ok "WRONG, CRASHED and TIMEOUT are their own statuses and not kills"
+
+# gone PID...: true when every pid is non-empty and no longer running (a zombie not yet reaped has ended: kill -0 still sees it).
+gone() { local p s; for p in "$@"; do [ -n "$p" ] || return 1; s=$(ps -o stat= -p "$p" 2>/dev/null) || continue; case "$s" in *Z*|"") ;; *) return 1 ;; esac; done; }
+# end_recorded PID...: the cleanup when a test fails: only pids the fixture itself recorded.
+end_recorded() { local p; for p in "$@"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done; }
+
+echo "TEST 3b: a run that fails with a process still in the background holding its output is KILLED at once, and that process is ended"
+# Bug it catches: issue #91, the run waited for the end of its output, so a background child that kept stdout open made a
+# failing test a TIMEOUT, and the child outlived the run.
+cat > "$T/leaves.sh" <<EOF
+#!/bin/bash
+grep -q MUTATION-MARKER "\$AGENTBUS_BIN" || exit 0
+sleep 600 &
+echo \$! > "$T/bgpid"
+echo "FAIL: marker seen"; exit 1
+EOF
+entry "leaves" "$T/leaves.sh" "$F" 1 "marker seen"
+: > "$T/bgpid"; : > "$T/summary"
+rc=$(GITHUB_STEP_SUMMARY="$T/summary" MUTATE_TIMEOUT=30 status leaves)
+bg=$(cat "$T/bgpid")
+gone "$bg" || { end_recorded "$bg"; fail "the background child (pid '${bg}') outlived the run (rc $rc): $(cat "$T/out")"; }
+[ "$rc" = 0 ] && grep -q '^KILLED leaves: .*FAIL: marker seen' "$T/out" && ! grep -q '^TIMEOUT' "$T/out" || fail "a failing run with a background child was not KILLED (rc $rc): $(cat "$T/out")"
+grep -q '^Leftover processes: 1 run (mutated leaves: .*sleep 600' "$T/out" || fail "the leftover-processes line does not name the run: $(cat "$T/out")"
+grep -q '^Leftover processes: 1 run (mutated leaves: .*sleep 600' "$T/summary" || fail "the leftover-processes line is not in GITHUB_STEP_SUMMARY: $(cat "$T/summary")"
+entry "kill" "$T/marker.sh" "$F" 1 "marker seen"
+: > "$T/summary"
+[ "$(GITHUB_STEP_SUMMARY="$T/summary" status kill)" = 0 ] && grep -qx 'Leftover processes: none' "$T/out" && grep -qx 'Leftover processes: none' "$T/summary" || fail "a clean run does not say it left nothing: $(cat "$T/out" "$T/summary")"
+ok "KILLED at once, the child ended, and the run named on the leftover line (stdout and step summary)"
+
+echo "TEST 3c: a run that really hangs is still TIMEOUT, and the end block shows its last output and what was still running"
+cat > "$T/hangs.sh" <<'EOF'
+#!/bin/bash
+grep -q MUTATION-MARKER "$AGENTBUS_BIN" || exit 0
+for i in $(seq 1 20); do echo "progress line $i"; done
+sleep 30
+EOF
+entry "hangs" "$T/hangs.sh" "$F" 1 "x"
+[ "$(MUTATE_TIMEOUT=3 status hangs)" = 1 ] && grep -q '^TIMEOUT hangs: ' "$T/out" || fail "a hanging run was not TIMEOUT: $(cat "$T/out")"
+sed -n '/^Not killed/,$p' "$T/out" > "$T/notkilled"
+grep -q 'progress line 20$' "$T/notkilled" && grep -q 'progress line 6$' "$T/notkilled" && ! grep -q 'progress line 5$' "$T/notkilled" \
+  && grep -q 'sleep 30' "$T/notkilled" || fail "the Not killed block lacks the last 15 output lines or the commands still running: $(cat "$T/out")"
+tail -n 40 "$T/out" | grep -q 'progress line 20$' || fail "the timed-out run's tail is not in the last 40 lines run_all.sh shows: $(cat "$T/out")"
+ok "TIMEOUT, with its last 15 lines and its live commands after the Not killed line"
+
+echo "TEST 3d: SIGTERM to mutate.py ends the test it is running, children included, within 5 s"
+cat > "$T/waits.sh" <<EOF
+#!/bin/bash
+grep -q MUTATION-MARKER "\$AGENTBUS_BIN" || exit 0
+sleep 600 &
+echo "\$\$ \$!" > "$T/waitpids.tmp"; mv "$T/waitpids.tmp" "$T/waitpids"
+wait
+EOF
+entry "waits" "$T/waits.sh" "$F" 1 "x"
+rm -f "$T/waitpids"
+MUTATE_TIMEOUT=60 $M --mutations "$T/m.json" waits >"$T/out" 2>&1 &
+mp=$!
+n=0; while [ ! -s "$T/waitpids" ]; do sleep 0.1; n=$((n+1)); [ $n -lt 300 ] || { end_recorded "$mp"; fail "the hanging fixture never started: $(cat "$T/out")"; }; done
+read -r p1 p2 < "$T/waitpids"
+kill -TERM "$mp"
+n=0; while ! gone "$p1" "$p2" "$mp"; do sleep 0.1; n=$((n+1)); [ $n -lt 50 ] || { end_recorded "$p2" "$p1" "$mp"; fail "5 s after SIGTERM to mutate.py (pid $mp) the test (pid $p1) or its child (pid $p2) still runs"; }; done
+rc=0; wait "$mp" || rc=$?
+[ "$rc" = 143 ] || fail "mutate.py did not die of the SIGTERM it was sent (status $rc): $(cat "$T/out")"
+ok "the test and its child ended, and mutate.py died of the signal"
+
+echo "TEST 3e: a timed-out run's children are ended with it, so none of them writes into the run's folders afterwards"
+# Bug it catches: only bash was killed on a timeout; a child it started later recreated a folder in the run's TMPDIR, after
+# the run had removed it (tests/test_mutations.sh then left a t.* folder behind).
+cat > "$T/late.sh" <<EOF
+#!/bin/bash
+grep -q MUTATION-MARKER "\$AGENTBUS_BIN" || exit 0
+printf '%s\n' "\$TMPDIR" > "$T/late.tmpdir"
+( sleep 3; mkdir -p "\$TMPDIR/late" ) >/dev/null 2>&1 &
+sleep 30
+EOF
+entry "late" "$T/late.sh" "$F" 1 "x"
+rm -f "$T/late.tmpdir"
+[ "$(MUTATE_TIMEOUT=2 status late)" = 1 ] && grep -q '^TIMEOUT late: ' "$T/out" || fail "the late fixture was not TIMEOUT: $(cat "$T/out")"
+sleep 5
+d=$(cat "$T/late.tmpdir" 2>/dev/null || true)
+[ -n "$d" ] || fail "the late fixture never recorded its TMPDIR: $(cat "$T/out")"
+[ ! -e "$d/late" ] || { rm -rf "${d%/t}"; fail "a child of the timed-out run created $d/late after the run ended"; }
+ok "nothing of the timed-out run wrote anything after it ended"
 
 echo "TEST 4: a test that fails before any mutation is BROKEN, never a kill (a missing interpreter looks like a kill otherwise)"
 entry "broken" "$T/broken.sh" "$F" 1 "always"
@@ -230,7 +314,7 @@ ok "shards are disjoint, complete, in file order, deterministic, keep a test fil
 
 echo "TEST 8: every mutation in tests/mutations.json is killed${AGENTBUS_MUTATION_SHARD:+ (shard $AGENTBUS_MUTATION_SHARD)}"
 # AGENTBUS_MUTATION_SHARD=I/N runs one shard of the entries (CI); without it every entry runs.
-rc=0; MUTATE_TIMEOUT=400 $M --all ${AGENTBUS_MUTATION_SHARD:+--shard "$AGENTBUS_MUTATION_SHARD"} >"$T/all.out" 2>&1 || rc=$?
+rc=0; GITHUB_STEP_SUMMARY="$STEP_SUMMARY" MUTATE_TIMEOUT=400 $M --all ${AGENTBUS_MUTATION_SHARD:+--shard "$AGENTBUS_MUTATION_SHARD"} >"$T/all.out" 2>&1 || rc=$?
 cat "$T/all.out"
 [ "$rc" = 0 ] || fail "a mutation survived, was killed for another reason, crashed, timed out or went stale (exit $rc)"
 n=$(grep -c '^KILLED ' "$T/all.out")
