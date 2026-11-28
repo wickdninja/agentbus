@@ -146,7 +146,9 @@ def _env(copy, work):
     """The environment of one test run: nothing inherited that names a bus, a config dir or a home, and a HOME and
     TMPDIR of its own inside `work`, so two runs at once share no file."""
     env = dict(os.environ)
-    for k in ("AGENTBUS_CMD", "AGENTBUS_DB", "AGENTBUS_AGENT", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+    # GITHUB_STEP_SUMMARY too: a test file that runs run_all.sh would append its tables to CI's summary, burying the
+    # leftover-processes line (only mutate.py itself writes there).
+    for k in ("AGENTBUS_CMD", "AGENTBUS_DB", "AGENTBUS_AGENT", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GITHUB_STEP_SUMMARY"):
         env.pop(k, None)
     home, tmpdir = os.path.join(work, "h"), os.path.join(work, "t")
     os.makedirs(home, exist_ok=True)
