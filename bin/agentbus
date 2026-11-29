@@ -11,14 +11,25 @@ import sys
 if sys.version_info < (3, 9):
     sys.exit("agentbus: needs Python 3.9 or newer (this is %d.%d)" % tuple(sys.version_info[:2]))
 
-# Under scripts/mutate.py only (it sets AGENTBUS_MUTATION_RUN): SIGUSR1 prints every thread's Python stack on stderr, so a
-# run that times out names the line it is stuck on (issue #91). Before the imports, so a hang in one of them shows too.
+# Under scripts/mutate.py only (it sets AGENTBUS_MUTATION_RUN): SIGUSR1 prints every thread's Python stack, so a run that
+# times out names the line it is stuck on (issue #91). Into AGENTBUS_FAULT_FILE when mutate.py names one (a test may send
+# stderr to a file it removes, as the hook tests do), else on stderr. Before the imports, so a hang in one shows too.
 import os  # noqa: E402
 import signal  # noqa: E402
-if os.environ.get("AGENTBUS_MUTATION_RUN") and sys.stderr is not None:
+_FAULT_OUT = None  # the file faulthandler writes to; kept open for the life of the process
+if os.environ.get("AGENTBUS_MUTATION_RUN"):
     try:
         import faulthandler
-        faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
+        if os.environ.get("AGENTBUS_FAULT_FILE"):
+            try:  # append, owner-only, never through a link, not inherited by children (os.open's default)
+                _FAULT_OUT = os.fdopen(os.open(os.environ["AGENTBUS_FAULT_FILE"],
+                                               os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600), "a")
+            except OSError:
+                _FAULT_OUT = None
+        if _FAULT_OUT is None:
+            _FAULT_OUT = sys.stderr
+        if _FAULT_OUT is not None:
+            faulthandler.register(signal.SIGUSR1, file=_FAULT_OUT, all_threads=True)
     except (AttributeError, OSError, RuntimeError, ValueError):
         pass
 
