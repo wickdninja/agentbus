@@ -11,6 +11,17 @@ import sys
 if sys.version_info < (3, 9):
     sys.exit("agentbus: needs Python 3.9 or newer (this is %d.%d)" % tuple(sys.version_info[:2]))
 
+# Under scripts/mutate.py only (it sets AGENTBUS_MUTATION_RUN): SIGUSR1 prints every thread's Python stack on stderr, so a
+# run that times out names the line it is stuck on (issue #91). Before the imports, so a hang in one of them shows too.
+import os  # noqa: E402
+import signal  # noqa: E402
+if os.environ.get("AGENTBUS_MUTATION_RUN") and sys.stderr is not None:
+    try:
+        import faulthandler
+        faulthandler.register(signal.SIGUSR1, file=sys.stderr, all_threads=True)
+    except (AttributeError, OSError, RuntimeError, ValueError):
+        pass
+
 import argparse  # noqa: E402
 import base64  # noqa: E402
 import difflib  # noqa: E402

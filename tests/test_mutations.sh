@@ -90,16 +90,54 @@ echo "TEST 3c: a run that really hangs is still TIMEOUT, and the end block shows
 cat > "$T/hangs.sh" <<'EOF'
 #!/bin/bash
 grep -q MUTATION-MARKER "$AGENTBUS_BIN" || exit 0
-for i in $(seq 1 20); do echo "progress line $i"; done
+for i in $(seq 1 60); do echo "progress line $i"; done
 sleep 30
 EOF
 entry "hangs" "$T/hangs.sh" "$F" 1 "x"
 [ "$(MUTATE_TIMEOUT=3 status hangs)" = 1 ] && grep -q '^TIMEOUT hangs: ' "$T/out" || fail "a hanging run was not TIMEOUT: $(cat "$T/out")"
 sed -n '/^Not killed/,$p' "$T/out" > "$T/notkilled"
-grep -q 'progress line 20$' "$T/notkilled" && grep -q 'progress line 6$' "$T/notkilled" && ! grep -q 'progress line 5$' "$T/notkilled" \
-  && grep -q 'sleep 30' "$T/notkilled" || fail "the Not killed block lacks the last 15 output lines or the commands still running: $(cat "$T/out")"
-tail -n 40 "$T/out" | grep -q 'progress line 20$' || fail "the timed-out run's tail is not in the last 40 lines run_all.sh shows: $(cat "$T/out")"
-ok "TIMEOUT, with its last 15 lines and its live commands after the Not killed line"
+grep -q 'progress line 60$' "$T/notkilled" && grep -q 'progress line 21$' "$T/notkilled" && ! grep -q 'progress line 20$' "$T/notkilled" \
+  && grep -q 'still running: .*sleep 30' "$T/notkilled" || fail "the Not killed block lacks the last 40 output lines or the commands still running: $(cat "$T/out")"
+# run_all.sh shows the last 40 lines of a failing file, and TEST 8's own FAIL line is the last of them: 39 of mutate.py's.
+tail -n 39 "$T/out" | grep -q 'progress line 60$' && tail -n 39 "$T/out" | grep -q 'still running: .*sleep 30' \
+  || fail "the timed-out run's last line or its live commands are not in the last lines run_all.sh shows: $(cat "$T/out")"
+ok "TIMEOUT, with its last 40 lines and its live commands after the Not killed line"
+
+echo "TEST 3f: a timed-out run's Python processes print their stacks (SIGUSR1) before the group is ended, bin/agentbus's too"
+# Bug it catches: issue #91, a plain join ran past 400 s on CI and the block showed only its command line, not where it was stuck.
+cat > "$T/stuck.sh" <<EOF
+#!/bin/bash
+grep -q MUTATION-MARKER "\$AGENTBUS_BIN" || exit 0
+echo "before the stuck commands"
+"\${PYTHON:-python3}" -c 'import faulthandler,signal,sys,time; faulthandler.register(signal.SIGUSR1, all_threads=True); open(sys.argv[1], "w").close(); time.sleep(10**6)' "\$TMPDIR/ready" &
+n=0; while [ ! -e "\$TMPDIR/ready" ] && [ \$n -lt 100 ]; do sleep 0.1; n=\$((n+1)); done
+echo \$! > "$T/stuckpid"
+AGENTBUS_DB="\$TMPDIR/stuck.db" AGENTBUS_TEST_PAUSE="before-connect=\$TMPDIR" "\${PYTHON:-python3}" "\$AGENTBUS_BIN" --as stuck join
+EOF
+entry "stuck" "$T/stuck.sh" "$F" 1 "x"
+: > "$T/stuckpid"; : > "$T/summary"
+rc=$(GITHUB_STEP_SUMMARY="$T/summary" MUTATE_TIMEOUT=5 status stuck)
+[ "$rc" = 1 ] && grep -q '^TIMEOUT stuck: ' "$T/out" || fail "the stuck run was not TIMEOUT (rc $rc): $(cat "$T/out")"
+gone "$(cat "$T/stuckpid")" || { end_recorded "$(cat "$T/stuckpid")"; fail "the stuck python outlived the run: $(cat "$T/out")"; }
+sed -n '/^Not killed/,$p' "$T/out" > "$T/notkilled"
+grep -q '| *File "<string>", line 1 in <module>' "$T/notkilled" \
+  || fail "the Not killed block has no Python stack of the stuck python: $(cat "$T/out")"
+grep -Eq '\| *File ".*/bin/agentbus", line [0-9]+ in _test_pause' "$T/notkilled" \
+  || fail "the Not killed block has no Python stack of bin/agentbus (AGENTBUS_MUTATION_RUN registers SIGUSR1): $(cat "$T/out")"
+tail -n 39 "$T/out" | grep -q 'in _test_pause' || fail "bin/agentbus's stack is not in the last lines run_all.sh shows: $(cat "$T/out")"
+grep -q 'the full Python stacks are in the job summary' "$T/notkilled" || fail "the Not killed block does not say where the full stacks are: $(cat "$T/out")"
+grep -q '^TIMEOUT mutated stuck' "$T/summary" && grep -q 'File "<string>", line 1 in <module>' "$T/summary" && grep -Eq 'bin/agentbus", line [0-9]+ in _test_pause' "$T/summary" \
+  || fail "GITHUB_STEP_SUMMARY lacks the stuck run's stacks: $(cat "$T/summary")"
+# Outside a mutation run bin/agentbus leaves SIGUSR1 alone: its default action ends the process, and no stack is printed.
+d=$(mktemp -d)
+(unset AGENTBUS_MUTATION_RUN; AGENTBUS_DB="$d/b.db" AGENTBUS_TEST_PAUSE="before-connect=$d" exec "$PY" "$ROOT/bin/agentbus" --as plain join) 2>"$d/err" &
+pid=$!
+n=0; while [ ! -e "$d/before-connect.reached" ]; do sleep 0.1; n=$((n+1)); [ $n -lt 100 ] || { end_recorded "$pid"; fail "the plain join never reached its pause: $(cat "$d/err")"; }; done
+kill -USR1 "$pid"
+rc=0; wait "$pid" 2>/dev/null || rc=$?   # 2>/dev/null: no job-death notice from bash
+[ "$rc" -gt 128 ] && [ "$(kill -l $((rc - 128)))" = USR1 ] && ! grep -q 'File "' "$d/err" \
+  || fail "outside a mutation run bin/agentbus handled SIGUSR1 (status $rc): $(cat "$d/err")"
+ok "the stuck python and bin/agentbus printed their stacks into the block and the job summary; outside a mutation run SIGUSR1 ends agentbus"
 
 echo "TEST 3d: SIGTERM to mutate.py ends the test it is running, children included, within 5 s"
 cat > "$T/waits.sh" <<EOF

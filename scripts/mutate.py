@@ -46,9 +46,13 @@ Every test runs in its own process group (a new session) with its output in a te
 exits, not when the last process holding its output does (issue #91). When bash exits, or the time runs out, the whole
 group is ended (tests/run_capped.py's end_group: SIGTERM, a grace, SIGKILL), so nothing a test started outlives its run.
 A run whose group still had members after bash exited is named on one line before the summary ("Leftover processes:",
-also appended to $GITHUB_STEP_SUMMARY when set). A TIMEOUT shows, in the closing "Not killed" block, the commands still
-running in its group and its last 15 output lines. SIGINT, SIGTERM or SIGHUP ends every running group the same way, then
-this process dies of that signal.
+also appended to $GITHUB_STEP_SUMMARY when set). Before a timed-out run's group is ended, every Python process still in it
+gets SIGUSR1 and up to DUMP_WAIT_S to answer: bin/agentbus (under AGENTBUS_MUTATION_RUN) prints every thread's Python stack
+on its stderr, which is the run's output unless the test redirected it (issue #91). A TIMEOUT shows, in the closing "Not
+killed" block, its last 40 output lines (those stacks included) and then the commands still running in its group. The
+block is longer than the 40 lines run_all.sh shows of a failing file, so with $GITHUB_STEP_SUMMARY set the run's whole
+output after the signal goes there too, and the block says so. SIGINT, SIGTERM or SIGHUP ends every running group the
+same way, then this process dies of that signal.
 
 The test runs from a shadow tree in a temp dir (symlinks to the checkout, the mutated file real), so BIN
 in tests/lib.sh is the mutated copy; AGENTBUS_BIN names it too, which tests/lib.sh and
@@ -76,7 +80,10 @@ DEFAULT_FILE = os.path.join(ROOT, "tests", "mutations.json")
 COSTS = os.path.join(ROOT, "tests", "mutation_costs.json")
 DEFAULT_COST = 30.0
 TIMEOUT = int(os.environ.get("MUTATE_TIMEOUT", "400"))
-TAIL_LINES = 15  # of a timed-out run's output, in the closing block (run_all.sh shows the last 40 lines of a failing file)
+TAIL_LINES = 40  # of a timed-out run's output, in the closing block (run_all.sh shows the last 40 lines of a failing file)
+DUMP_WAIT_S = 2.0  # the most a timed-out run's Python processes get to print their stacks (SIGUSR1) before the group ends
+SUMMARY_DUMP_MAX = 64 << 10  # bytes of a timed-out run's output after the signal that go to $GITHUB_STEP_SUMMARY
+_PYTHON = re.compile(r"python[0-9.]*", re.IGNORECASE)  # an interpreter's file name (macOS's framework build runs "Python")
 
 
 def _load_capped():
@@ -183,8 +190,8 @@ def _group_alive(pgid):
     return True
 
 
-def _group_commands(pgid):
-    """The command lines still in the group, for a report; empty when ps is missing or the group is gone."""
+def _group_members(pgid):
+    """(pid, command line) of every process still in the group; empty when ps is missing or the group is gone."""
     try:
         out = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,command="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, timeout=10).stdout.decode("utf-8", "replace")
@@ -193,9 +200,62 @@ def _group_commands(pgid):
     found = []
     for line in out.splitlines():
         parts = line.split(None, 2)
-        if len(parts) == 3 and parts[0] == str(pgid):
-            found.append(parts[2].strip()[:160])
+        if len(parts) == 3 and parts[0] == str(pgid) and parts[1].isdigit():
+            found.append((int(parts[1]), parts[2].strip()))
     return found
+
+
+def _group_commands(pgid):
+    """The command lines still in the group, for a report."""
+    return [cmd[:160] for _, cmd in _group_members(pgid)]
+
+
+def _dump_stacks(pgid, members, log):
+    """SIGUSR1 to each Python process of `members` that is still in group `pgid` (a pid that left it may name another
+    process by now), one at a time so two stacks never interleave: after each signal, wait until the run's output has
+    grown and then stayed still for 0.2 s, or the process's share of what is left of DUMP_WAIT_S has passed. Returns the
+    output's size before the first signal. bin/agentbus answers with every thread's stack under AGENTBUS_MUTATION_RUN;
+    a Python that does not handle SIGUSR1 just ends, as the whole group is about to."""
+    size = lambda: os.fstat(log.fileno()).st_size  # noqa: E731
+    start = size()
+    pids = [pid for pid, cmd in members if _PYTHON.fullmatch(os.path.basename((cmd.split() or [""])[0]))]
+    end = time.monotonic() + DUMP_WAIT_S
+    for i, pid in enumerate(pids):
+        try:
+            if os.getpgid(pid) != pgid:
+                continue
+            os.kill(pid, signal.SIGUSR1)
+        except OSError:
+            continue
+        before = last = size()
+        until, still = time.monotonic() + (end - time.monotonic()) / (len(pids) - i), 0.0
+        while time.monotonic() < until and still < 0.2:
+            time.sleep(0.05)
+            now = size()
+            still = still + 0.05 if now == last and now > before else 0.0
+            last = now
+    return start
+
+
+def _summary_append(text):
+    """Append text to $GITHUB_STEP_SUMMARY when it is set; a failure is one line on stderr."""
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+    try:
+        with _lock, open(summary, "a", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as err:
+        print("mutate: cannot append to GITHUB_STEP_SUMMARY: %s" % err.strerror, file=sys.stderr)
+
+
+def _summary_timeout(label, alive, after):
+    """A timed-out run in the job summary: the commands still running and its whole output after SIGUSR1 (the stacks)."""
+    text = after[-SUMMARY_DUMP_MAX:].decode("utf-8", "replace").rstrip("\n").replace("`", "'") or \
+        "(nothing: no Python process in the group printed a stack, or its stderr was not the run's output)"
+    running = "".join("- still running: %s\n" % c.replace("`", "'") for c in alive)
+    fence = "`" * 3
+    _summary_append("TIMEOUT %s after %ds\n\n%s\n%s\n%s\n%s\n\n" % (label, TIMEOUT, running, fence, text, fence))
 
 
 def stop_all():
@@ -225,12 +285,14 @@ def _run(test, cwd, env, label):
             p = subprocess.Popen(["bash", test], env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log,
                                  stderr=subprocess.STDOUT, start_new_session=True)
             _live.add(p)
-        alive = []
+        alive, dumped = [], None
         try:
             try:
                 rc = p.wait(TIMEOUT)
             except subprocess.TimeoutExpired:
-                rc, alive = None, _group_commands(p.pid)
+                members = _group_members(p.pid)
+                rc, alive = None, [cmd[:160] for _, cmd in members]
+                dumped = _dump_stacks(p.pid, members, log)  # before end_group: what is stuck says where
             else:
                 if _group_alive(p.pid):
                     cmds = _group_commands(p.pid)
@@ -240,8 +302,11 @@ def _run(test, cwd, env, label):
             _capped.end_group(p)
             with _lock:
                 _live.discard(p)
-        log.seek(0)
-        return rc, log.read().decode("utf-8", "replace"), alive
+        log.seek(0)  # only now: the test's processes shared this file offset, and they have all ended
+        data = log.read()
+        if dumped is not None:
+            _summary_timeout(label, alive, data[dumped:])
+        return rc, data.decode("utf-8", "replace"), alive
 
 
 def leftover_line():
@@ -345,9 +410,13 @@ def classify(e, rc, out, alive=()):
     verdict, line = _verdict(e, rc, out)
     detail = []
     if verdict == "timeout":
-        detail = ["still running: " + c for c in list(alive)[:5]]
+        # The output, then the live commands: run_all.sh shows only the last 40 lines of a failing file, and the end of
+        # the output (the stacks SIGUSR1 printed) and the commands are what name the hang.
         tail = out.rstrip("\n").splitlines()[-TAIL_LINES:]
-        detail += ["| " + x[:200] for x in tail] or ["| (no output)"]
+        detail = ["| " + x[:200] for x in tail] or ["| (no output)"]
+        detail += ["still running: " + c for c in list(alive)[:5]]
+        if os.environ.get("GITHUB_STEP_SUMMARY"):
+            detail.append("the full Python stacks are in the job summary")
     return verdict, line, detail
 
 
@@ -452,13 +521,7 @@ def report_leftovers():
     still says whether a test left processes behind)."""
     line = leftover_line()
     print(line, flush=True)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        try:
-            with open(summary, "a", encoding="utf-8") as f:
-                f.write(line + "\n")
-        except OSError as err:
-            print("mutate: cannot append to GITHUB_STEP_SUMMARY: %s" % err.strerror, file=sys.stderr)
+    _summary_append(line + "\n")
 
 
 def _on_signal(signum, _frame):
