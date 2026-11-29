@@ -6111,6 +6111,15 @@
     "expect": "brief rulings are"
   },
   {
+    "name": "brief reports no rulings older than its scan",
+    "file": "bin/agentbus",
+    "find": "\"rulings_unchecked\": rulings_unchecked, \"unread\"",
+    "replace": "\"rulings_unchecked\": 0, \"unread\"",
+    "count": 1,
+    "run": "tests/test_brief.sh",
+    "expect": "omitted.rulings_unchecked is not 1"
+  },
+  {
     "name": "hook gives the held note for a path held in another checkout",
     "file": "bin/agentbus",
     "find": "\\(elsewhere if is_path\\(resource\\) and other_checkout\\(con, name, agent_, checkouts\\) else holders\\)\\.add",

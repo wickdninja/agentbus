@@ -14255,6 +14255,16 @@ def _brief_rulings(con, limit):
     return _brief_rows(rows), len(live) - len(shown)
 
 
+def _brief_rulings_unchecked(con):
+    """(how many ruling messages are older than the RULING_SCAN newest, the id of the oldest one scanned): what _brief_rulings
+    never looked at, one COUNT over kind and topic (no body is read). 0 when the scan was not full, since nothing is then older.
+    A ruling counted here may stand or may be replaced; brief cannot tell without reading it."""
+    scan = f"SELECT m.id AS id FROM messages m WHERE {RULING_WHERE} ORDER BY m.id DESC LIMIT ?"   # the inner m shadows the outer one
+    n, edge = con.execute(f"SELECT COUNT(*), (SELECT MIN(id) FROM ({scan})) FROM messages m "
+                          f"WHERE {RULING_WHERE} AND m.id < (SELECT MIN(id) FROM ({scan}))", (RULING_SCAN, RULING_SCAN)).fetchone()
+    return n, edge
+
+
 def _brief_next(con, a, me_name, joined, unread_total):
     """(the one command to run next, the id of the todo it reads or None), addressed to the bus this brief read (--up N is
     kept: an inbox run on the inner bus would read and mark read messages the brief never showed). Unread first, then a
@@ -14312,6 +14322,7 @@ def cmd_brief(con, a):
     joined = bool(me_name) and con.execute("SELECT 1 FROM agents WHERE name=?", (me_name,)).fetchone() is not None
 
     rulings, rulings_more = _brief_rulings(con, limit)
+    rulings_unchecked, rulings_edge = _brief_rulings_unchecked(con)
     questions, questions_more = _brief_open_questions(con, me_name, limit)
     todos, todos_more = _brief_open_todos(con, limit)
     expired, expired_more = _brief_expired_claims(con, limit)
@@ -14365,7 +14376,7 @@ def cmd_brief(con, a):
               "pending_others": {"items": others, "next": next_command(a, "read", "--id", others[0]["id"], as_=False) if others else None},
               "facts": {"since": since, "items": [{k: v for k, v in row.items() if k != "full_key"} for row in _brief_rows(fact_rows)]},
               "omitted": {"rulings": rulings_more, "agents": agents_more, "questions": questions_more, "todos": todos_more, "expired_claims": expired_more,
-                          "unread": unread_more, "pending_others": others_more, "facts": facts_more},
+                          "rulings_unchecked": rulings_unchecked, "unread": unread_more, "pending_others": others_more, "facts": facts_more},
               "next": next_cmd}
     warnings = bus_env_warnings(a.up)
     if warnings:
@@ -14375,7 +14386,7 @@ def cmd_brief(con, a):
     if a.json:
         print_json(result)
     else:
-        _brief_show(a, result, limit, next_todo, fact_keys)
+        _brief_show(a, result, limit, next_todo, fact_keys, rulings_edge)
 
 
 def _brief_line(text, n):
@@ -14402,7 +14413,7 @@ def _brief_ago(ts, now_dt):
     return "now" if age == "now" else "an unknown time ago" if age == "?" else age + " ago"
 
 
-def _brief_show(a, r, limit, next_todo=None, fact_keys=()):
+def _brief_show(a, r, limit, next_todo=None, fact_keys=(), rulings_edge=None):
     more_cmd = next_command(a, 'brief', '--limit', max(limit * 4, 20))
     more_hint = f"({more_cmd})"
     now_dt = clock()
@@ -14429,6 +14440,11 @@ def _brief_show(a, r, limit, next_todo=None, fact_keys=()):
         more(omitted["rulings"])
     else:
         show("rulings: none")
+    if omitted["rulings_unchecked"]:   # the scan stopped at the newest RULING_SCAN; read has no kind filter, so the walk is unfiltered
+        n = omitted["rulings_unchecked"]
+        walk = make_cursor_text({"c": "read", "f": _filter_hash({"topic": None}), "id": rulings_edge})
+        show("... {} older ruling{} not checked: brief reads the newest {} ({})", n, "" if n == 1 else "s", RULING_SCAN,
+             next_command(a, "read", "--before", walk, "--limit", 50, as_=False), row=True)
 
     agents = r["agents"]["items"]
     if agents or omitted["agents"]:
@@ -14573,7 +14589,7 @@ CONTRACT["commands"]["brief"] = _cmd(
         "unread": _o({"total": _INT, "items": _list(_ref("BriefMessage"))}),
         "pending_others": _o({"items": _list(_ref("BriefMessage")), "next": _NSTR}),
         "facts": _o({"since": _NSTR, "items": _list(_ref("BriefFact"))}),
-        "omitted": _o({"rulings": _INT, "agents": _INT, "questions": _INT, "todos": _INT, "expired_claims": _INT, "unread": _INT, "pending_others": _INT, "facts": _INT}),
+        "omitted": _o({"rulings": _INT, "agents": _INT, "questions": _INT, "todos": _INT, "expired_claims": _INT, "rulings_unchecked": _INT, "unread": _INT, "pending_others": _INT, "facts": _INT}),
         "next": _STR, "warnings": _list(_ref("Warning"))}, optional=("warnings",)))
 
 
