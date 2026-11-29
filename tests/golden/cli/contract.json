@@ -3550,6 +3550,7 @@
        "questions",
        "todos",
        "expired_claims",
+       "rulings_unchecked",
        "unread",
        "pending_others",
        "facts"
@@ -3568,6 +3569,9 @@
         "type": "integer"
        },
        "expired_claims": {
+        "type": "integer"
+       },
+       "rulings_unchecked": {
         "type": "integer"
        },
        "unread": {
