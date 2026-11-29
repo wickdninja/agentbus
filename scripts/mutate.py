@@ -42,6 +42,14 @@ on the entries and that file, never on the clock, and inside a shard the order i
 Every test, baseline or mutated, runs with its cwd in its own empty temp dir, never in the checkout (a checkout
 sits under a folder that may hold a real bus, and a command run before the test's own cd would find it).
 
+Every test runs in its own process group (a new session) with its output in a temp file, so the run ends when bash
+exits, not when the last process holding its output does (issue #91). When bash exits, or the time runs out, the whole
+group is ended (tests/run_capped.py's end_group: SIGTERM, a grace, SIGKILL), so nothing a test started outlives its run.
+A run whose group still had members after bash exited is named on one line before the summary ("Leftover processes:",
+also appended to $GITHUB_STEP_SUMMARY when set). A TIMEOUT shows, in the closing "Not killed" block, the commands still
+running in its group and its last 15 output lines. SIGINT, SIGTERM or SIGHUP ends every running group the same way, then
+this process dies of that signal.
+
 The test runs from a shadow tree in a temp dir (symlinks to the checkout, the mutated file real), so BIN
 in tests/lib.sh is the mutated copy; AGENTBUS_BIN names it too, which tests/lib.sh and
 tests/agentbus_cmd.py honour (AGENTBUS_CMD is dropped so the copy is what runs). An entry whose
@@ -51,19 +59,41 @@ Exit 0: every selected mutation killed. 1: a mutation survived, was killed for a
 2: stale, crashed, a baseline that fails, or unusable (unknown name, bad file).
 """
 import concurrent.futures
+import importlib.util
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_FILE = os.path.join(ROOT, "tests", "mutations.json")
 COSTS = os.path.join(ROOT, "tests", "mutation_costs.json")
 DEFAULT_COST = 30.0
 TIMEOUT = int(os.environ.get("MUTATE_TIMEOUT", "400"))
+TAIL_LINES = 15  # of a timed-out run's output, in the closing block (run_all.sh shows the last 40 lines of a failing file)
+
+
+def _load_capped():
+    """tests/run_capped.py, by path: its killpg/end_group end a run's group (one copy of them). run_all.sh runs it
+    with python3 -I and copies it alone, so it stays a standalone file and this imports it rather than the reverse."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tests", "run_capped.py")
+    spec = importlib.util.spec_from_file_location("agentbus_run_capped", path)
+    mod = importlib.util.module_from_spec(spec)
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # no tests/__pycache__ in the checkout
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = keep
+    return mod
+
+
+_capped = _load_capped()
 
 
 def load(path):
@@ -116,7 +146,9 @@ def _env(copy, work):
     """The environment of one test run: nothing inherited that names a bus, a config dir or a home, and a HOME and
     TMPDIR of its own inside `work`, so two runs at once share no file."""
     env = dict(os.environ)
-    for k in ("AGENTBUS_CMD", "AGENTBUS_DB", "AGENTBUS_AGENT", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+    # GITHUB_STEP_SUMMARY too: a test file that runs run_all.sh would append its tables to CI's summary, burying the
+    # leftover-processes line (only mutate.py itself writes there).
+    for k in ("AGENTBUS_CMD", "AGENTBUS_DB", "AGENTBUS_AGENT", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GITHUB_STEP_SUMMARY"):
         env.pop(k, None)
     home, tmpdir = os.path.join(work, "h"), os.path.join(work, "t")
     os.makedirs(home, exist_ok=True)
@@ -128,14 +160,97 @@ def _env(copy, work):
     return env
 
 
-def _run(test, cwd, env):
-    """(returncode or None on timeout, output text)."""
+class Signalled(BaseException):
+    """SIGINT, SIGTERM or SIGHUP arrived: every running group is ended, then this process dies of the signal."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+
+
+_lock = threading.Lock()
+_live = set()  # the Popen of every test running now; each leads its own process group
+_stopping = False  # set once by stop_all: no new run starts after it
+_leftovers = []  # "<label>: <commands>" for every run whose group still had members after bash exited
+
+
+def _group_alive(pgid):
+    """True while the group has a member that has not ended (macOS answers EPERM for a group of zombies only)."""
     try:
-        p = subprocess.run(["bash", test], env=env, cwd=cwd, stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=TIMEOUT)
-    except subprocess.TimeoutExpired as err:
-        return None, (err.stdout or b"").decode("utf-8", "replace")
-    return p.returncode, p.stdout.decode("utf-8", "replace")
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
+
+
+def _group_commands(pgid):
+    """The command lines still in the group, for a report; empty when ps is missing or the group is gone."""
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pgid=,pid=,command="], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, timeout=10).stdout.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0] == str(pgid):
+            found.append(parts[2].strip()[:160])
+    return found
+
+
+def stop_all():
+    """End every running group (SIGTERM, a grace, SIGKILL) and let no new run start. Safe to call more than once."""
+    global _stopping
+    with _lock:
+        _stopping = True
+        procs = list(_live)
+    for p in procs:
+        _capped.killpg(p.pid, signal.SIGTERM)
+    deadline = time.monotonic() + _capped.GRACE_S
+    while time.monotonic() < deadline and any(_group_alive(p.pid) for p in procs):
+        time.sleep(_capped.POLL_S)
+    for p in procs:
+        _capped.killpg(p.pid, signal.SIGKILL)
+
+
+def _run(test, cwd, env, label):
+    """(returncode or None on timeout, output text, commands alive in the group at the timeout).
+
+    bash leads its own group and writes to a temp file, so the wait ends when bash does (a background child that keeps
+    the output open no longer holds the run), and then the whole group is ended."""
+    with tempfile.TemporaryFile() as log:
+        with _lock:
+            if _stopping:
+                return None, "", []
+            p = subprocess.Popen(["bash", test], env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+            _live.add(p)
+        alive = []
+        try:
+            try:
+                rc = p.wait(TIMEOUT)
+            except subprocess.TimeoutExpired:
+                rc, alive = None, _group_commands(p.pid)
+            else:
+                if _group_alive(p.pid):
+                    cmds = _group_commands(p.pid)
+                    with _lock:
+                        _leftovers.append("%s: %s" % (label, "; ".join(cmds) or "(ended before it was listed)"))
+        finally:
+            _capped.end_group(p)
+            with _lock:
+                _live.discard(p)
+        log.seek(0)
+        return rc, log.read().decode("utf-8", "replace"), alive
+
+
+def leftover_line():
+    """One line naming every run that left processes in its group after bash exited (they were ended)."""
+    with _lock:
+        held = list(_leftovers)
+    if not held:
+        return "Leftover processes: none"
+    return "Leftover processes: %d run%s (%s)" % (len(held), "" if len(held) == 1 else "s", " | ".join(x[:300] for x in held))
 
 
 _baselines = {}
@@ -154,7 +269,7 @@ def baseline(e, root):
         test = os.path.join(root, e["run"])
         work = os.path.realpath(tempfile.mkdtemp(prefix="agentbus-mutation-"))
         try:
-            rc, out = _run(test, work, _env(os.path.join(root, "bin", "agentbus"), work))
+            rc, out, _ = _run(test, work, _env(os.path.join(root, "bin", "agentbus"), work), "baseline " + e["run"])
         finally:
             shutil.rmtree(work, ignore_errors=True)
         if rc == 0:
@@ -183,7 +298,7 @@ def shadow_run(e, mutated, root):
         shadow_test = test if rel.startswith("..") else os.path.join(tmp, rel)  # a test outside the tree runs in place
         # AGENTBUS_BIN is the CLI under test: the mutated copy only when the CLI is what is mutated.
         cli = copy if e["file"] == "bin/agentbus" else os.path.join(tmp, "bin", "agentbus")
-        return _run(shadow_test, work, _env(cli, work))
+        return _run(shadow_test, work, _env(cli, work), "mutated " + e["name"])
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -224,8 +339,19 @@ def after_baseline(e, root):
     return None
 
 
-def classify(e, rc, out):
-    """(verdict, line) for the mutated run's result."""
+def classify(e, rc, out, alive=()):
+    """(verdict, line, detail) for the mutated run's result. detail: more lines for the closing block (a timeout's
+    commands still running and its last output lines), else empty."""
+    verdict, line = _verdict(e, rc, out)
+    detail = []
+    if verdict == "timeout":
+        detail = ["still running: " + c for c in list(alive)[:5]]
+        tail = out.rstrip("\n").splitlines()[-TAIL_LINES:]
+        detail += ["| " + x[:200] for x in tail] or ["| (no output)"]
+    return verdict, line, detail
+
+
+def _verdict(e, rc, out):
     name = e["name"]
     if rc is None:
         return "timeout", "TIMEOUT %s: %s ran past %ds on the mutated copy" % (name, e["run"], TIMEOUT)
@@ -249,7 +375,7 @@ def run_one(e, root=ROOT):
     if step[0] == "done":
         print(step[2])
         return step[1]
-    verdict, line = classify(e, *shadow_run(e, step[1], root))
+    verdict, line, _ = classify(e, *shadow_run(e, step[1], root))
     print(line)
     return verdict
 
@@ -283,35 +409,62 @@ def run_all(picked, jobs, root=ROOT):
             pending.append(st if st[0] == "done" else ("run", st[1], pool.submit(lambda e=e, m=st[1]: classify(e, *shadow_run(e, m, root)))))
         results, missed = [], []
         for e, st in zip(picked, pending):
+            detail = []
             if st[0] == "done":
                 verdict, line = st[1], st[2]
             else:
                 _, mutated, future = st
-                verdict, line = future.result()
+                verdict, line, detail = future.result()
                 # The same for a mutated run that failed for another reason beside other runs: a hook stalled past its
                 # budget (bin/agentbus HOOK_HOLD_S, HOOK_LIMIT_S) exits 0 with no output, so an earlier assertion fails on
                 # the empty text first (issue #73). Run it once more with the pool drained, as the test jobs run the file,
                 # and take that verdict; a mutation that is really killed for another reason is WRONG again.
                 if verdict == "wrong" and jobs > 1:
                     pool.shutdown(wait=True)
-                    verdict, again = classify(e, *shadow_run(e, mutated, root))
+                    verdict, again, detail = classify(e, *shadow_run(e, mutated, root))
                     print(f"NOTE {e['name']}: failed for another reason beside other runs ({line[:200]}); run alone: {again[:200]}",
                           file=sys.stderr, flush=True)
                     line = again
             print(line, flush=True)
             results.append(verdict)
             if verdict not in ("killed", "skipped"):
-                missed.append(line)
+                missed.append((line, detail))
         if missed:  # again at the end: run_all.sh shows only the last lines of a failing file
             print("Not killed (%d):" % len(missed))
-            for line in missed:
+            for line, detail in missed:
                 print("  " + line[:300], flush=True)
+                for x in detail:
+                    print("    " + x, flush=True)
+        report_leftovers()
         return results
     except BaseException:
+        # Interrupted: end every running test now, so the shutdown below waits for nothing (a run would otherwise
+        # hold its thread up to MUTATE_TIMEOUT), and start no new one.
+        stop_all()
         pool.shutdown(wait=False, cancel_futures=True)
         raise
     finally:
         pool.shutdown(wait=True)
+
+
+def report_leftovers():
+    """Print the leftover-processes line, and append it to $GITHUB_STEP_SUMMARY when that is set (so a green CI run
+    still says whether a test left processes behind)."""
+    line = leftover_line()
+    print(line, flush=True)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError as err:
+            print("mutate: cannot append to GITHUB_STEP_SUMMARY: %s" % err.strerror, file=sys.stderr)
+
+
+def _on_signal(signum, _frame):
+    for s in _capped.FORWARDED:  # the first one decides; any later one would only interrupt the cleanup
+        signal.signal(s, signal.SIG_IGN)
+    raise Signalled(signum)
 
 
 def parse_shard(spec):
@@ -400,11 +553,23 @@ def main(argv):
         if not picked:
             print("mutate: no mutation named %r (see --list)" % args[0], file=sys.stderr)
             return 2
+    # The handlers raise in the main thread, which waits on the pool; run_all then ends every running group before it
+    # unwinds. This process then dies of the signal, as tests/run_capped.py does, so the shell running it sees it.
+    for s in _capped.FORWARDED:
+        signal.signal(s, _on_signal)
     try:
         results = run_all(picked, jobs if jobs is not None else default_jobs())
-    except KeyboardInterrupt:
-        print("mutate: interrupted", file=sys.stderr)
-        return 130
+    except (KeyboardInterrupt, Signalled) as err:
+        for s in _capped.FORWARDED:
+            signal.signal(s, signal.SIG_IGN)
+        stop_all()  # run_all has already; again for a signal that came after it returned
+        print("mutate: interrupted", file=sys.stderr, flush=True)
+        signum = getattr(err, "signum", signal.SIGINT)
+        sys.stdout.flush()
+        signal.signal(signum, signal.SIG_DFL)
+        os.kill(os.getpid(), signum)
+        time.sleep(1)  # the signal is delivered before this returns; never reached
+        return 128 + signum
     print("%d killed, %d survived, %d wrong reason, %d timed out, %d crashed, %d stale, %d broken, %d skipped" % tuple(
         results.count(k) for k in ("killed", "survived", "wrong", "timeout", "crashed", "stale", "broken", "skipped")))
     if any(r in results for r in ("stale", "crashed", "broken")):
