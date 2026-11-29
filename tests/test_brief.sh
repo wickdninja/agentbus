@@ -327,6 +327,63 @@ join(empty, "lead")
 check("rulings: none" in ok(empty, "--as", "lead", "brief"), "a bus with no decision does not say rulings: none")
 print("PASS: brief lists the live rulings, newest first; a replaced decision and a question on topic ruling are not rulings")
 
+# ---- rulings: the scan reads the newest 500, and brief says when older ones were not checked ----
+# Bug it catches: a ruling older than the newest RULING_SCAN (500) was never shown and omitted.rulings did not count it, so a
+# standing ruling could be hidden while brief said nothing was omitted. The bound stays; the brief names how many older
+# rulings it did not check, and the read command that lists them. Planted with sqlite3, as the tests above plant rows.
+
+
+def plant_rulings(db, count):
+    """One standing ruling on its own subject, then `count` newer decisions on other subjects, each replying to the one
+    before (so only the newest of them stands). Returns the standing ruling's id."""
+    standing = json.loads(ok(db, "--as", "lead", "--json", "post", "never push to main", "--kind", "decision", "--topic", "branch-rule"))["id"]
+    con = sqlite3.connect(db)
+    try:
+        con.executemany("INSERT INTO messages(id,ts,sender,recipient,kind,topic,body,reply_to) VALUES(?,'2026-01-01T00:00:00Z','lead','*','decision',?,?,?)",
+                        [(standing + i, "subject-%d" % i, "ruling %d" % i, standing + i - 1 if i > 1 else None) for i in range(1, count + 1)])
+        con.commit()
+    finally:
+        con.close()
+    return standing
+
+
+db = bus("rulings-flood")
+join(db, "lead", "lane")
+standing = plant_rulings(db, 500)
+b = jok(db, "--as", "lane", "brief", "--limit", "-1")
+check(b["omitted"].get("rulings_unchecked") == 1, "500 newer rulings hide the oldest one and omitted.rulings_unchecked is not 1: %s" % b["omitted"])
+check(standing not in [m["id"] for m in b["rulings"]["items"]], "the scan is meant to stop short of the oldest ruling: %s" % b["rulings"])
+check(not validate(b, res, objs), "brief --json with rulings_unchecked does not match its schema: %s" % validate(b, res, objs))
+out = ok(db, "--as", "lane", "brief", "--limit", "-1")
+lines = [ln for ln in out.splitlines() if "older ruling" in ln]
+check(len(lines) == 1 and "1 older ruling not checked" in lines[0] and "500" in lines[0] and "agentbus read --before " in lines[0],
+      "brief text does not say 1 older ruling was not checked, with the read command:\n%s" % out)
+check(out.index("rulings, newest first") < out.index(lines[0]) < out.index("\nhere"), "the unchecked line is not under the rulings section:\n%s" % out)
+cmd = lines[0].split("(", 1)[1].rsplit(")", 1)[0].split()
+check(cmd[0] == "agentbus", "the unchecked line's command is not an agentbus command: %s" % cmd)
+listed = ok(db, *cmd[1:])
+check("never push to main" in listed, "the command the line names does not list the unchecked ruling:\n%s" % listed)
+b = jok(db, "--as", "lane", "brief")
+check(b["omitted"]["rulings_unchecked"] == 1, "default --limit: %s" % b["omitted"])
+out = ok(db, "--as", "lane", "brief", "--limit", "0")
+check("1 older ruling not checked" in out, "--limit 0 hides the unchecked rulings:\n%s" % out)
+db7 = bus("rulings-flood-700")
+join(db7, "lead", "lane")
+plant_rulings(db7, 700)
+b = jok(db7, "--as", "lane", "brief")
+check(b["omitted"]["rulings_unchecked"] == 201, "701 rulings leave 201 older than the newest 500: %s" % b["omitted"])
+check("201 older rulings not checked" in ok(db7, "--as", "lane", "brief"), "the text does not give the plural count 201")
+# a scan that is not full, or exactly full with nothing older, checks every ruling
+for count, name in ((100, "rulings-101"), (499, "rulings-500")):   # the standing ruling plus these: 101 in all, then exactly 500
+    d = bus(name)
+    join(d, "lead", "lane")
+    plant_rulings(d, count)
+    b = jok(d, "--as", "lane", "brief")
+    check(b["omitted"]["rulings_unchecked"] == 0, "%d rulings, all within the scan, report unchecked: %s" % (count + 1, b["omitted"]))
+    check(not validate(b, res, objs), "brief --json with %d rulings does not match its schema" % (count + 1))
+    check("older ruling" not in ok(d, "--as", "lane", "brief"), "%d rulings, all within the scan, but the text names unchecked ones" % (count + 1))
+print("PASS: brief counts and names the rulings older than the 500 it scans, and says nothing when it checked them all")
+
 # ---- claims held by others are never hidden behind recency (issue 86 T1) ----
 # Bug it catches: here listed the 5 most recently seen agents, so a holder seen earlier dropped out with its claims and a
 # lane still had to run claims.
