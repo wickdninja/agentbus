@@ -19,7 +19,7 @@ When the person you work for decides something that should still hold next week,
 - One statement per bullet, with the date and the person's own words. Say why in a few words.
 - One subject in one place. To change a rule, edit it where it stands. Never add a second rule beside the first.
 - A rule for one area goes in `.claude/rules/AREA.md` with a `paths:` list, so it loads when an agent works on those files. A rule that must always hold goes in the root file (`CLAUDE.md`, `AGENTS.md`).
-- When the docs and the existing code disagree, follow the code and report the difference.
+- When the docs describe how the code works or which conventions it uses and the existing code disagrees, follow the code and report the difference. This never overrides a rule or limit the person set.
 
 ## Set up each command
 
@@ -51,11 +51,11 @@ printf '%s %s ORDER until %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'COND
 
 COND is one of these, with no spaces:
 
-- `merged:BRANCH` ends when that branch has work newer than the order and all of it is in the default branch (a merge, a squash merge or a rebase all count).
+- `merged:BRANCH` ends when that branch has work of its own and all of it is in the default branch (a merge, a squash merge or a rebase all count). After a fast-forward merge, end it by hand.
 - `gone:PATH` ends when that file, relative to the main checkout, no longer exists.
 - `date:2027-01-15` ends at the start of that day, UTC.
-- `docs:PHRASE` ends, for each checkout, when PHRASE appears in that checkout's tracked instruction files. Use it for a lasting decision: write the order the minute the decision is made, with a phrase the docs edit will contain, and agents keep seeing it until the edit reaches their branch.
-- anything else, like `release-cut`, is an event no script can see. The order lapses 8 hours after it was written unless the lead renews or ends it, and stops being shown 3 days after that.
+- `docs:PHRASE` ends, for each checkout, when PHRASE appears in that checkout's tracked instruction files. Use it for a lasting decision: write the order the minute the decision is made, with a phrase the docs edit will contain and nothing else in the docs does, and agents keep seeing it until the edit reaches their branch.
+- anything else, like `release-cut`, is an event no script can see. The order lapses 8 hours after it was written unless the lead renews or ends it, and 3 days after that it is only listed in short form.
 
 See what is in force. Do this when you start, each time you finish a step, and when you pick work back up:
 
@@ -121,7 +121,7 @@ See what is addressed to you and what you sent, when you start, each time you fi
 grep -nE "^[^ ]+ ([^ ]+ (ASK|ANSWER) to ($ME|all)|$ME (ASK|ANSWER) to [^ ]+): " "$BUS/asks.md" | tail -n 40
 ```
 
-Post to `all` when you find a mistake of your own that others may have built on. For a lock or an answer, do other work and look again, or `sleep 60` between looks. After about ten minutes with no answer, state what you assumed, carry on or stop, and say so in your report. Never use a locked thing without its lock, however long you have waited.
+Post to `all` when you find a mistake of your own that others may have built on. For a lock or an answer, do other work and look again, or `sleep 60` between looks. After about ten minutes with no answer to an ask, state what you assumed, carry on or stop, and say so in your report. For an order or a lock, never carry on: an order you are unsure of still binds, and a locked thing is never used without its lock, however long you have waited.
 
 ## Rules
 
