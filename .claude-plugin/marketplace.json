@@ -3,16 +3,12 @@
   "owner": {
     "name": "Nate Ross"
   },
-  "description": "agentbus: a shared inbox for the coding agents in your workspace",
+  "description": "agentbus: rulings, locks and questions for the coding agents on one repo",
   "plugins": [
     {
       "name": "agentbus",
-      "description": "Join the folder's bus when a session starts, show unread messages, nudge before editing a claimed file, leave when the session ends.",
-      "source": {
-        "source": "github",
-        "repo": "wickdninja/agentbus",
-        "ref": "v0.5.0"
-      }
+      "description": "A skill that teaches agents to share the owner's rulings, named locks and questions through plain files in the repo. No hooks, no program.",
+      "source": "./"
     }
   ]
 }

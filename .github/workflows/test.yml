@@ -4,14 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
-  workflow_call:  # .github/workflows/release.yml runs the whole suite and the package matrix on a tag
 
 permissions:
   contents: read
 
 jobs:
-  # Free static checks, a minute: pyflakes and bugbear errors (ruff, rules and known hits in pyproject.toml), shellcheck
-  # at error level on scripts/, zizmor on the workflows. Tool versions are pinned.
   static:
     runs-on: ubuntu-24.04
     steps:
@@ -22,10 +19,8 @@ jobs:
         with:
           enable-cache: false
           version: "0.13.0"
-      - name: ruff
-        run: uvx ruff@0.17.4 check bin/agentbus scripts tests
-      - name: shellcheck (error level)
-        run: uvx --from shellcheck-py==0.11.0.1 shellcheck -S error scripts/*.sh
+      - name: shellcheck
+        run: uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tests/test_skill.sh
       - name: zizmor
         run: uvx zizmor@1.30.1 --offline --min-severity medium .github/workflows
 
@@ -33,193 +28,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # setup-python has no 3.9 build for Ubuntu 26.04 or arm64 macOS, so the
-          # 3.9 jobs use Ubuntu 24.04 and macOS's own /usr/bin/python3 (3.9.6).
-          - { os: ubuntu-24.04, python: "3.9" }
-          - { os: ubuntu-latest, python: "3.15" }
-          - { os: macos-latest, python: system }
-          - { os: macos-latest, python: "3.15" }
+        os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: false
-          version: "0.13.0"  # tests/test_package.sh builds and installs the wheel
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.python != 'system'
-        id: py
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Pick Python
-        run: echo "PYTHON=${{ steps.py.outputs.python-path || '/usr/bin/python3' }}" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "22"
-      - name: Claude Code CLI (tests/test_plugin_manifest.sh runs `claude plugin validate .`, which needs no login)
-        run: |
-          # Exact version. No install scripts run: the package's own install.cjs is run by hand, after the registry's
-          # integrity hash of the wrapper and of the platform build were checked against the values pinned here.
-          set -e
-          pin() { test "$(npm view "$1@2.1.316" dist.integrity)" = "$2"; }
-          pin @anthropic-ai/claude-code sha512-i3BpzyDkcCPnsa0CSkWgxGPs7WMsyqDkxkqT0SDxyEC5XMIxEmcUmluWRHG9VSeBY8Vyv+l9X34JvJ/Bj54nBQ==
-          case "$(uname -s)-$(uname -m)" in
-            Linux-x86_64) plat=linux-x64; sum=sha512-RQDM6N285IjNKcmlPRriayNzpTkEJreAw5/vBU+V0R3qljkQ5z6/pSbzcVUAXvasoOlvub0RIma3NWvSuZA8Cg== ;;
-            Linux-aarch64) plat=linux-arm64; sum=sha512-xqlAkhgSLCMdcaepQNIs1+ym5X9++apiEeOc0LHRVOHpfLlpYKAaAXBRccM6QVITN0T9sXLCIby7CO1Lczusgw== ;;
-            Darwin-arm64) plat=darwin-arm64; sum=sha512-wJiLVMzg2atF7C/a+0wt+yQShWIePsMNL86gIoIJanURY2fxrwHIxrYuxoTW8sWqfj7ai+otV/ik2r7m5aPy1g== ;;
-            *) echo "no pinned Claude Code build for $(uname -s)-$(uname -m)"; exit 1 ;;
-          esac
-          pin "@anthropic-ai/claude-code-$plat" "$sum"
-          npm install --global --ignore-scripts "@anthropic-ai/claude-code@2.1.316" "@anthropic-ai/claude-code-$plat@2.1.316"
-          node "$(npm root --global)/@anthropic-ai/claude-code/install.cjs"
-          claude --version
-      - name: Compile
-        run: |
-          "$PYTHON" -V
-          "$PYTHON" -m py_compile bin/agentbus
-      - name: Embedded skill is current
-        run: |
-          AGENTBUS_EMBED_CHECK=1 "$PYTHON" scripts/embed_skill.py --check
-      - name: Tests
-        # A skipped test file is a failure here (a skip means a change is missing); run_all writes the per-file times
-        # to the step summary. The two files that run other tests again run once, in the mutations and eval-harness jobs.
-        env:
-          AGENTBUS_NO_SKIP: "1"
-          AGENTBUS_EMBED_CHECK: "1"
-        run: bash tests/run_all.sh --keep-going --skip-heavy
-
-  # tests/test_mutations.sh breaks bin/agentbus on purpose, one entry of tests/mutations.json at a time, and needs a test
-  # to notice: far too many runs for one job, so the entries are dealt to shards (scripts/mutate.py --shard I/N, whole
-  # test files per shard) and each shard is one matrix job, on the oldest supported Python. The harness self-tests run
-  # in every shard; a local run of the file without AGENTBUS_MUTATION_SHARD runs every entry.
-  mutations:
-    name: mutations (shard ${{ matrix.shard }}/${{ strategy.job-total }})
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        id: py
-        with:
-          python-version: "3.9"
-      - name: Pick Python
-        run: echo "PYTHON=${{ steps.py.outputs.python-path }}" >> "$GITHUB_ENV"
-      - name: Mutation checks, one shard
-        env:
-          AGENTBUS_NO_SKIP: "1"
-          AGENTBUS_EMBED_CHECK: "1"
-          AGENTBUS_MUTATION_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-          RUN_ALL_TIMEOUT: "2400"  # three times this for a heavy file: before issue #31 the shard holding test_hooks_claude.sh (87 entries, one file per shard) needed more than an hour; its entries now sit in six files (tests/test_hooks_claude_*.sh) that the shards deal out, so the cap could be lowered once a run shows the new times
-        run: bash tests/run_all.sh --keep-going tests/test_mutations.sh
-
-  # test_eval_harness.sh runs the agent-eval graders end to end; it has its own job so run_all's per-file cap is its own.
-  eval-harness:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        id: py
-        with:
-          python-version: "3.9"
-      - name: Pick Python
-        run: echo "PYTHON=${{ steps.py.outputs.python-path }}" >> "$GITHUB_ENV"
-      - name: The agent-eval harness
-        env:
-          AGENTBUS_NO_SKIP: "1"
-          AGENTBUS_EMBED_CHECK: "1"
-        run: bash tests/run_all.sh --keep-going tests/test_eval_harness.sh
-
-  # Every install path in the docs, built and run from the real artifacts, through the installed
-  # executable only (scripts/verify_installed.sh), then once more with the installed file broken.
-  package:
-    name: package (${{ matrix.os }}, ${{ matrix.installer }}, ${{ matrix.python }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, installer: uv-wheel, python: "3.9" }
-          - { os: ubuntu-24.04, installer: uv-sdist, python: "3.15" }
-          - { os: ubuntu-24.04, installer: pipx-wheel, python: "3.15" }
-          - { os: ubuntu-24.04, installer: pipx-sdist, python: "3.15" }
-          - { os: macos-latest, installer: uv-wheel, python: "3.9" }
-          - { os: macos-latest, installer: uv-sdist, python: "3.15" }
-          - { os: macos-latest, installer: pipx-wheel, python: "3.15" }
-          - { os: macos-latest, installer: pipx-sdist, python: "3.15" }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-        with:
-          enable-cache: false
-          version: "0.13.0"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: startsWith(matrix.installer, 'pipx')
-        with:
-          python-version: ${{ matrix.python }}
-      - name: Build
-        run: uv build --out-dir dist
-      - name: Wheel members
-        run: |
-          python3 - <<'PY'
-          import glob, re, zipfile
-          z = zipfile.ZipFile(glob.glob("dist/*.whl")[0])
-          extra = [n for n in z.namelist() if n != "agentbus.py" and not re.match(r"agentbus-[^/]+\.dist-info/", n)]
-          assert "agentbus.py" in z.namelist() and not extra, extra
-          assert z.read("agentbus.py") == open("bin/agentbus", "rb").read(), "agentbus.py differs from bin/agentbus"
-          PY
-      - name: Install (uv)
-        if: startsWith(matrix.installer, 'uv')
-        run: |
-          artifact=$(ls dist/*.${{ endsWith(matrix.installer, 'wheel') && 'whl' || 'tar.gz' }})
-          uv venv --python "${{ matrix.python }}" "$RUNNER_TEMP/venv"
-          uv pip install --python "$RUNNER_TEMP/venv/bin/python" "$artifact"
-          echo "INSTALLED=$RUNNER_TEMP/venv/bin/agentbus" >> "$GITHUB_ENV"
-          echo "INSTALLED_PY=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
-      - name: Install (pipx)
-        if: startsWith(matrix.installer, 'pipx')
-        run: |
-          # One explicit interpreter for every pipx call in this job: the setup-python one, pipx installed into ITS site-packages
-          # (not --user: a later step that changes HOME, as scripts/verify_update_layout.sh does, cannot see a user site).
-          PIPX_PYTHON=$(python3 -c 'import sys; print(sys.executable)')
-          "$PIPX_PYTHON" -m pip install pipx
-          echo "PIPX_PYTHON=$PIPX_PYTHON" >> "$GITHUB_ENV"
-          artifact=$(ls dist/*.${{ endsWith(matrix.installer, 'wheel') && 'whl' || 'tar.gz' }})
-          export PIPX_HOME="$RUNNER_TEMP/pipx" PIPX_BIN_DIR="$RUNNER_TEMP/pipx-bin"
-          "$PIPX_PYTHON" -m pipx install "$artifact"
-          echo "INSTALLED=$PIPX_BIN_DIR/agentbus" >> "$GITHUB_ENV"
-          echo "INSTALLED_PY=$PIPX_HOME/venvs/agentbus/bin/python" >> "$GITHUB_ENV"
-      - name: uvx runs the wheel
-        if: matrix.installer == 'uv-wheel'
-        run: uvx --from dist/*.whl agentbus --version
-      - name: Verify the installed command
-        # Every step runs: a skipped step fails the job, here as in release.yml.
-        run: bash scripts/verify_installed.sh "$INSTALLED" "${{ matrix.installer }}"
-      - name: update recognises this installer's real layout (a local tag pin, the release fixture)
-        if: endsWith(matrix.installer, '-wheel')
-        run: bash scripts/verify_update_layout.sh "${{ startsWith(matrix.installer, 'uv') && 'uv' || 'pipx' }}"
-      - name: Negative control (a broken installed file must fail the verify)
-        run: |
-          file=$("$INSTALLED_PY" -c 'import agentbus; print(agentbus.__file__)')
-          case "$file" in "$GITHUB_WORKSPACE"/*) echo "the installed module is inside the checkout: $file"; exit 1;; esac
-          printf '\nimport sys; sys.exit(99)\n' >> "$file"
-          if bash scripts/verify_installed.sh "$INSTALLED" broken > neg.out 2>&1; then
-            echo "verify_installed.sh passed with a broken install; it ran the source"; cat neg.out; exit 1
-          fi
-          grep -qx 'FAIL step: --version equals __version__' neg.out || { cat neg.out; exit 1; }
-      - name: Time to first handoff
-        if: matrix.installer == 'uv-wheel'
-        run: |
-          bash scripts/ttfh.sh uv tool install "$PWD/$(ls dist/*.whl)" | tee ttfh.out
-          cat ttfh.out >> "$GITHUB_STEP_SUMMARY"
+      - name: The skill's printed commands, run in a scratch repo
+        run: bash tests/test_skill.sh
