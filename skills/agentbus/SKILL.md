@@ -125,7 +125,7 @@ O='PATH'; D="${O%/orders/*}/ended"; [ -f "$O" ] && mkdir -p "$D" && [ ! -e "$D/$
 If the order still stands after 8 hours, renew it for another 8. Never touch one just to quiet the list:
 
 ```sh
-O='PATH'; [ -f "$O" ] && touch "$O" && echo RENEWED || { echo "NOT RENEWED"; false; }
+O='PATH'; [ -f "$O" ] && touch -c "$O" && [ -f "$O" ] && echo RENEWED || { echo "NOT RENEWED"; false; }
 ```
 
 If it printed `NOT ENDED` or `NOT RENEWED`, look at the view again before you do anything else. To change an order, write the new one first, then end the old one. `bash "$A" --check` prints the view and exits 1 while anything needs a lead. An `orders.md` is the old format and is not read: write each line that still stands as a file, then empty it. A go-ahead for one agent is an ask, not an order.

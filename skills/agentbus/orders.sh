@@ -22,7 +22,7 @@
 # An order is any regular file in BUS/orders/. Printed: its path, its first line that is not blank, [more] if other text follows, and
 # the words after "until:". Only the first 64 KB are read. The file's modification time picks its heading, and nothing else.
 set -u +e +f +a +k +v +x +o posix +o pipefail   # exported shell options change nothing here, except noexec and onecmd, which stop any script
-unset CDPATH POSIXLY_CORRECT; shopt -u failglob nocasematch nocaseglob xpg_echo; shopt -s nullglob dotglob
+unset CDPATH POSIXLY_CORRECT GLOBIGNORE; shopt -u failglob nocasematch nocaseglob xpg_echo; shopt -s nullglob dotglob
 export LC_ALL=C   # bytes, not characters: one invalid UTF-8 byte in a file makes the macOS awk give up on all of it
 usage() { echo "usage: orders.sh [--check] [BUS] | --folders | --asks ME | --locks" >&2; exit 2; }
 MODE=view; CHECK=0; ME=""
@@ -78,11 +78,11 @@ main_of() {  # main_of DIR -> MAIN: DIR if it is a main checkout, another direct
   case "$more|$x" in "|gitdir: "?*) x=${x#gitdir: } ;; *) unknown "$g" "cannot be read as a pointer to a git folder"; return ;; esac
   case "$x" in /*) ;; *) x="$1/$x" ;; esac
   while case "$x" in *//*) ;; *) false ;; esac; do x="${x%%//*}/${x#*//}"; done; x=${x%/}
-  case "${x##*/worktrees/}" in ""|*/*) return ;; esac   # no worktree's, or a submodule's inside a linked worktree
-  [ ! -d "$x/objects" ] || return 0   # a whole git folder that sits in a directory called worktrees
+  case "$x" in */worktrees) unknown "$g" "is a worktree pointer with no name"; return ;; esac; case "${x##*/worktrees/}" in ""|*/*) return ;; esac   # no worktree's, or a submodule's inside a linked worktree
+  [ -f "$x/commondir" ] || [ ! -d "$x/objects" ] || return 0   # a whole git folder that sits in a directory called worktrees
   [ -d "$x" ] || unknown "$g" "points to a place that is not there or cannot be seen"; p=${x%/worktrees/*}
   case "$p" in */.git|*/.git/modules/*) p=${p%/.git/modules/*}; p=${p%/.git}; MAIN=$(real "${p:-/}") ;;
-    *) STORE=$(real "${p:-/}") && MAIN=${STORE%/*} && MAIN=${MAIN:-/} ;; esac
+    *) STORE=$(real "${p:-/}") && MAIN=${STORE%/*} && MAIN=${MAIN:-/} ;; esac; [ -n "$MAIN" ] || unknown "$g" "leads to a main checkout that cannot be reached from here"
 }
 climb() {  # climb DIR LABEL SKIP: add the rungs from DIR up, leaving out SKIP, a main checkout, and everything above it
   local d=$1 label=$2 main store next used

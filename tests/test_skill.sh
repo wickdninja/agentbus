@@ -250,6 +250,18 @@ check "a worktree of a separate git folder says its main checkout may be elsewhe
 # bug: a worktree of a submodule loses the repo around the submodule
 git init -q -b main "$X/sup" && G -C "$X/sup" -c protocol.file.allow=always submodule --quiet add "$T/lib" libs/sub 2>/dev/null; git -C "$X/sup/libs/sub" worktree add -q "$X/out/subwt" -b subwt; rung_at "$X/sup" 'sup hold'
 check "a worktree of a submodule sees the repo around the submodule, with no note" 'seen "$X/out/subwt" "sup hold" && ! grep -q "git folder is" "$T/seen" && [ "$(folders "$X/out/subwt")" = "repo=~/x/sup " ]'
+# bug: a pointer cut short after "worktrees/" was dropped as if it were no worktree, and the repo rung went with it, silently
+git init -q -b main "$X/cx" && G -C "$X/cx" commit -q --allow-empty -m init; git -C "$X/cx" worktree add -q "$X/out/cxw" -b cxw; rung_at "$X/cx" 'cx hold'
+cp "$X/out/cxw/.git" "$T/cxw.git"; printf 'gitdir: %s/.git/worktrees/\n' "$X/cx" > "$X/out/cxw/.git"
+check "a worktree pointer with no name makes the ladder incomplete" '( cd "$X/out/cxw" && bash "$ORDERS" ) | grep -q "The ladder is incomplete" && ! ( cd "$X/out/cxw" && bash "$ORDERS" --check >/dev/null )'
+cp "$T/cxw.git" "$X/out/cxw/.git"
+# bug: a stray objects/ folder inside a worktree's own git folder made the script take it for a whole repo and drop the repo rung
+mkdir "$X/cx/.git/worktrees/cxw/objects"
+check "a stray objects folder in a worktree's git folder does not hide the repo rung" 'seen "$X/out/cxw" "cx hold"'
+# bug: GLOBIGNORE inherited from a startup file hid order files, and the rung read "nothing in force"
+printf 'md hold\nuntil: x\n' > "$X/cx/.agentbus/orders/note.md"
+printf 'GLOBIGNORE="*.md:*"\n' > "$T/benv"
+check "a GLOBIGNORE set by a startup file hides no order" '( cd "$X/cx" && BASH_ENV="$T/benv" bash "$ORDERS" ) | grep -qF "md hold | until: x"'
 # bug: a submodule kept in a directory called worktrees is taken for a linked worktree
 G -C "$X/sup" -c protocol.file.allow=always submodule --quiet add "$T/lib" worktrees/sub 2>/dev/null; mkdir "$X/sup/worktrees/sub/.agentbus"
 check "a submodule under a directory called worktrees is only a submodule" '[ -f "$X/sup/worktrees/sub/.git" ] && [ "$(folders "$X/sup/worktrees/sub" AGENTBUS_SEE_MAIN=0)" = "work=~/x/sup/worktrees/sub repo=~/x/sup " ]'
