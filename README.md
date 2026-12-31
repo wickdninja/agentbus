@@ -4,9 +4,9 @@
 
 # agentbus
 
-**One skill that lets the coding agents on a repo share rulings, locks and questions.**
+**One skill that keeps the coding agents on a repo grounded.**
 
-Plain files in one folder. Nothing to install, nothing running.
+Lasting rules in git. Short-lived orders, locks and questions in one folder of plain files.
 
 [![test](https://github.com/wickdninja/agentbus/actions/workflows/test.yml/badge.svg)](https://github.com/wickdninja/agentbus/actions/workflows/test.yml) [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -16,13 +16,15 @@ Plain files in one folder. Nothing to install, nothing running.
 
 ## What it is
 
-Give each agent its own git worktree and most collisions go away. Three things still need a shared place:
+Give each agent its own git worktree and most collisions go away. What agents still need to share comes in two kinds, and agentbus keeps them apart:
 
-- **Rulings.** A decision from you that every agent on the repo follows.
-- **Locks.** Who has the simulator, the build slot or the test database right now.
-- **Asks.** A question from one agent to another, and its answer.
+- **Lasting rules and decisions** go in the repo's tracked instruction files (`CLAUDE.md`, `AGENTS.md`, path-scoped rules). One subject in one place, edited where it stands, so every worktree, machine and agent gets the current version from git.
+- **Short-lived state** goes in `.agentbus/`, a folder in the repo's main checkout that every worktree shares and git ignores:
+  - **Orders.** A temporary instruction or hold from you. Every order says how it ends.
+  - **Locks.** Who has the simulator, the build slot or the test database right now.
+  - **Asks.** A question from one agent to another, and its answer.
 
-agentbus is one [skill file](skills/agentbus/SKILL.md) that teaches an agent to keep those in `.agentbus/`, a folder in the repo's main checkout that every worktree shares. Agents read it with `cat` and `grep` and write it with `>` and `>>`.
+The whole protocol is one [skill file](skills/agentbus/SKILL.md). Agents read the folder with `cat` and `grep` and write it with `>` and `>>`. A small [script](skills/agentbus/orders.sh) works out which orders are still in force, and a session-start hook shows them to each new session.
 
 <br>
 
@@ -46,12 +48,12 @@ Then give each agent a name in its brief. The agent you talk to is the lead: it 
 ## What it looks like
 
 ```console
-$ cat .agentbus/rulings.md
-2026-12-31T09:14:02Z lead RULING: no schema changes this week
-2026-12-31T11:40:55Z lead RULING: merges go through the lead, one at a time
-
-$ grep -r '' .agentbus/locks
-.agentbus/locks/sim-iphone-17:2026-12-31T12:02:10Z codex-fix-login: UI tests, about 10 min
+$ sh skills/agentbus/orders.sh
+Orders in force in this repo (from /repo/.agentbus/orders.md):
+2026-12-31T09:14:02Z lead ORDER until merged:billing-v2: stay off the billing tables
+2026-12-31T11:40:55Z lead ORDER until release-cut: no merges to main
+Locks held:
+sim-iphone-17:2026-12-31T12:02:10Z codex-fix-login: UI tests, about 10 min
 
 $ tail -n 2 .agentbus/asks.md
 2026-12-31T12:03:31Z claude-paywall ASK to codex-fix-login: can I have the simulator when you finish?
@@ -62,7 +64,7 @@ $ tail -n 2 .agentbus/asks.md
 
 ## What it is not
 
-- **Not enforced.** A lock stops only an agent that checks it.
+- **Not enforced.** A lock or an order stops only an agent that checks it.
 - **Not a task list.** Work lives in your issue tracker and in git.
 - **Not for file edits.** One worktree per agent covers that.
 - **One machine.** The folder is local and ignored by git.
@@ -71,7 +73,7 @@ $ tail -n 2 .agentbus/asks.md
 
 ## Why it is this small
 
-Up to 0.5.0, agentbus was a command-line tool with a SQLite store, hooks and a live view. In our own counted test, a plain Markdown file with matching instructions did as well or better. In real use, the value was in the three jobs above. So the tool is gone and the instructions stayed. The last version of the tool is tag [`v0.5.0`](https://github.com/wickdninja/agentbus/tree/v0.5.0).
+Up to 0.5.0, agentbus was a command-line tool with a SQLite store, hooks and a live view. In our own counted test, a plain Markdown file with matching instructions did as well or better. Then we labeled 929 real entries from our own buses and replayed them: most of what the tool stored was dead within hours, and nothing ever retired it. So the tool is gone. What stayed is the split above and the rule that an order must say how it ends. The last version of the tool is tag [`v0.5.0`](https://github.com/wickdninja/agentbus/tree/v0.5.0).
 
 <br>
 
