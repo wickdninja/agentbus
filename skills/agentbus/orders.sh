@@ -60,7 +60,9 @@ case "${AGENTBUS_BUDGET:-}" in ""|*[!0-9]*) DEADLINE=$((START + 10)) ;; *) DEADL
 [ -z "${AGENTBUS_NESTED:-}" ] || DEADLINE=${AGENTBUS_DEADLINE:-$DEADLINE}   # one rung of a view: the view's deadline, an epoch time
 late() { [ $((START + SECONDS)) -ge "$DEADLINE" ]; }
 phys() { ( cd "$1" && env pwd -P ) 2>/dev/null; }   # the program, not the builtin: it also settles upper and lower case on macOS
-wanted() { [ -z "${AGENTBUS_NESTED:-}" ] || kill -0 "$AGENTBUS_NESTED" 2>/dev/null; }   # false once the view that started this rung is gone
+# false once the view that started this rung is gone. If that view cannot be signalled even now (a sandbox that denies
+# signals, or a stale AGENTBUS_NESTED in the environment), there is nothing to watch: never treat it as gone.
+VIEW=${AGENTBUS_NESTED:-}; wanted() { [ -z "$VIEW" ] || kill -0 "$VIEW" 2>/dev/null; }; wanted || VIEW=""
 timed() {  # timed CMD... -> CMD's status with its output in OUT, or 124 if the deadline came first and it was killed (or never started)
   local line left pid="" rc=124; OUT=""
   left=$((DEADLINE - START - SECONDS)); [ $left -gt 0 ] || return 124
@@ -256,7 +258,7 @@ elif [ -f "$BUS/orders.md" ] && [ -r "$BUS/orders.md" ]; then
     case "$cond" in
       merged:?*) merged "${cond#merged:}"
         case $? in 0) ;; 1) force="$force$line"$'\n'; shown=$((shown + 1)) ;; 3) unsure="$unsure$line   (cannot check merged: time limit)"$'\n'; shown=$((shown + 1)) ;; *) unsure="$unsure$line   (cannot check ${cond#merged:})"$'\n'; shown=$((shown + 1)) ;; esac ;;
-      gone:\~*|gone:*[\$\`\'\"]*) unsure="$unsure$line   (cannot check gone: ~ is not expanded, nor is \$, a backtick or a quote; write the full path)"$'\n'; shown=$((shown + 1)) ;;
+      gone:\~*|gone:*[\$\`\'\"\*\?\[]*) unsure="$unsure$line   (cannot check gone: ~ is not expanded, nor is \$, a backtick, a quote or a wildcard; write the full path of one file)"$'\n'; shown=$((shown + 1)) ;;
       gone:?*) case "$cond" in gone:/*) f=${cond#gone:} ;; *) f="$TOP/${cond#gone:}" ;; esac
         [ -e "$f" ] && { force="$force$line"$'\n'; shown=$((shown + 1)); } ;;
       docs:?*) timed git grep -qF -- "${cond#docs:}" HEAD -- ':/CLAUDE.md' ':/AGENTS.md' ':/.claude/rules' ':/**/CLAUDE.md' ':/**/AGENTS.md'

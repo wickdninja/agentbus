@@ -168,6 +168,13 @@ check "gone: with a tilde is listed as cannot be checked" '(cd "$WT" && bash "$O
 # bug: $HOME, which the single quotes keep as typed, is taken for a folder name in the same way
 printf '%s lead ORDER until gone:%s: hold %d\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '$HOME/flag' 1 "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '`pwd`/flag' 2 "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '"/flag"' 3 "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "'/flag'" 4 > "$BUSA/orders.md"
 check "gone: with a dollar, a backtick or a quote too" '[ "$( (cd "$WT" && bash "$ORDERS") | under workspace | sed -n "/^Orders whose end cannot be checked/,\$p" | grep -c "hold [1-4] .*cannot check gone")" = 4 ]'
+# bug: a wildcard is taken for a file name that does not exist, so the order is over as soon as it is written
+: > "$WS/a.lock"; order_at "$WS" 'gone:*.lock' 'hold for any lock file'
+check "gone: with a wildcard is listed as cannot be checked" '(cd "$WT" && bash "$ORDERS") | under workspace | sed -n "/^Orders whose end cannot be checked/,\$p" | grep -q "hold for any lock file.*wildcard"'
+# bug: a rung that cannot signal the view that started it (a sandbox that denies signals, a stale variable) decides the
+# view has died and prints "this rung could not be read" for every rung
+: > "$BUSA/orders.md"; order_at "$WS" release-cut 'hold seen despite a stale variable'
+check "a stale AGENTBUS_NESTED in the environment does not blank the view" '(cd "$WT" && AGENTBUS_NESTED=999999 bash "$ORDERS") | grep -q "hold seen despite a stale variable" && ! (cd "$WT" && AGENTBUS_NESTED=999999 bash "$ORDERS") | grep -q "could not be read"'
 for f in "$BUSA" "$BUS" "$WT/.agentbus"; do : > "$f/orders.md"; done
 
 # ---- what cannot be read is said, never shown as empty ----------------------------------------------------------
