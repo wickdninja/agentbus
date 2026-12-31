@@ -12,17 +12,17 @@
 #   work       this directory up to the top of its checkout
 #   above      in a linked worktree, the directories above it that do not also hold the main checkout
 #   repo       the main checkout, seen from all of its worktrees too (AGENTBUS_SEE_MAIN=0: not from linked worktrees)
-#   above      the directories above the main checkout; the highest one with a folder is called workspace
+#   above      the directories above the main checkout; the highest one with a folder is called workspace (/ is always above)
 #   machine    your home as the password database has it, not $HOME, which a sandbox may change. Locks only: orders and asks there
 #              are ignored. $AGENTBUS_MACHINE, an absolute path, exists for tests and moves this rung and nothing else
 # Checkouts are found by .git entries. A .git folder marks a main checkout; a .git file pointing to G/worktrees/NAME a linked
 # worktree, of P if G is P/.git or in P/.git/modules. For any other G (a bare repo) its parent stands in for the main checkout, G's
 # own folder is a rung too, and the view says so. Other pointers (a submodule's) change nothing; one that cannot be followed makes
-# the ladder incomplete. If $PWD leads here through a symlink, the directories above it on that path count as well.
+# the ladder incomplete. If $PWD leads here through a symlink, the directories above it on that path are walked in the same way.
 # An order is any regular file in BUS/orders/. Printed: its path, its first line that is not blank, [more] if other text follows, and
 # the words after "until:". Only the first 64 KB are read. The file's modification time picks its heading, and nothing else.
-set -u
-unset CDPATH; shopt -s nullglob dotglob
+set -u +e +f +a +k +v +x +o posix +o pipefail   # an exported SHELLOPTS, BASHOPTS or POSIXLY_CORRECT changes nothing here
+unset CDPATH POSIXLY_CORRECT; shopt -u failglob nocasematch nocaseglob xpg_echo; shopt -s nullglob dotglob
 export LC_ALL=C   # bytes, not characters: one invalid UTF-8 byte in a file makes the macOS awk give up on all of it
 usage() { echo "usage: orders.sh [--check] [BUS] | --folders | --asks ME | --locks" >&2; exit 2; }
 MODE=view; CHECK=0; ME=""
@@ -56,16 +56,17 @@ fi
 home() { [ "$1" = "$MACH" ] || [ "$1" = "$REAL" ]; }   # a home directory is never a main checkout or an ordinary rung
 
 # ---- the ladder ----
-LADDER=""; HIGHEST_FIRST=""; UNKNOWN=""; LINKED=""; IN_CHECKOUT=0; NOTES=""; HIDDEN=""
-unknown() { UNKNOWN="$UNKNOWN${UNKNOWN:+; }$(safe "$1") $2"; }
+LADDER=""; HIGHEST_FIRST=""; UNKNOWN=""; LINKED=""; IN_CHECKOUT=0; NOTES=""; HIDDEN=""; ROOT=0
+unknown() { local u; u="$(safe "$1") $2"; case "; $UNKNOWN; " in *"; $u; "*) ;; *) UNKNOWN="$UNKNOWN${UNKNOWN:+; }$u" ;; esac; }
 add() {  # add REACH DIR: put DIR's folder on the ladder, once, if it has one
   local b="${2%/}/.agentbus" reach=$1
-  [ "$reach" = machine ] || { ! home "$2" && case "$NL$HIDDEN" in *"$NL$2$NL"*) false ;; esac; } || return 0
+  [ "$1" = machine ] || ! home "$2" || return 0
   if there "$b"; then { [ -d "$b" ] && [ ! -L "$b" ] && [ -O "$b" ]; } || reach=skipped
   elif absent "$b"; then return 0
   else reach=unreachable; fi
   ! odd_path "$b" || { reach=skipped; b=$(safe "$b"); }
-  case "$NL$HIGHEST_FIRST" in *"$TAB$b$NL"*) return 0 ;; esac
+  case "$NL$HIGHEST_FIRST$NOTES" in *"$TAB$b$NL"*|*"is left out: $b$NL"*) return 0 ;; esac
+  case "$1$NL$HIDDEN" in machine*) ;; *"$NL$2$NL"*) NOTES="${NOTES}AGENTBUS_SEE_MAIN=0: this rung of the main checkout is left out: $b$NL"; return 0 ;; esac
   HIGHEST_FIRST="$reach$TAB$b$NL$HIGHEST_FIRST"
 }
 main_of() {  # main_of DIR -> MAIN: DIR if it is a main checkout, another directory if DIR is a linked worktree's top, else empty
@@ -76,6 +77,7 @@ main_of() {  # main_of DIR -> MAIN: DIR if it is a main checkout, another direct
   x=${x%$'\r'}
   case "$more|$x" in "|gitdir: "?*) x=${x#gitdir: } ;; *) unknown "$g" "cannot be read as a pointer to a git folder"; return ;; esac
   case "$x" in /*) ;; *) x="$1/$x" ;; esac
+  while case "$x" in *//*) ;; *) false ;; esac; do x="${x%%//*}/${x#*//}"; done; x=${x%/}
   case "${x##*/worktrees/}" in ""|*/*) return ;; esac   # no worktree's, or a submodule's inside a linked worktree
   [ ! -d "$x/objects" ] || return 0   # a whole git folder that sits in a directory called worktrees
   [ -d "$x" ] || unknown "$g" "points to a place that is not there or cannot be seen"; p=${x%/worktrees/*}
@@ -83,7 +85,7 @@ main_of() {  # main_of DIR -> MAIN: DIR if it is a main checkout, another direct
     *) STORE=$(real "${p:-/}") && MAIN=${STORE%/*} && MAIN=${MAIN:-/} ;; esac
 }
 climb() {  # climb DIR LABEL SKIP: add the rungs from DIR up, leaving out SKIP, a main checkout, and everything above it
-  local d=$1 label=$2 main store next
+  local d=$1 label=$2 main store next used
   while [ -n "$d" ] && [ "$d" != "$REAL" ]; do
     case "$3/" in "$d"/*) return ;; esac
     main_of "$d"; main=$MAIN; store=$STORE; next=${d%/*}
@@ -92,13 +94,14 @@ climb() {  # climb DIR LABEL SKIP: add the rungs from DIR up, leaving out SKIP, 
     if [ "$main$store" = "$d" ]; then add repo "$d"
     else
       LINKED="$LINKED$d$NL"; add "$label" "$d"
-      [ -z "$store" ] || NOTES="${NOTES}this worktree's git folder is $(safe "$store"), not a main checkout's .git: the rungs at and above it are used; if the repo's main checkout is somewhere else, its rung is not shown$NL"
-      [ "${AGENTBUS_SEE_MAIN:-1}" != 0 ] || HIDDEN="$HIDDEN$main$NL$store$NL"
+      used=": the rungs at and above it are used"; [ "${AGENTBUS_SEE_MAIN:-1}" != 0 ] || { used=""; HIDDEN="$HIDDEN$main$NL$store$NL"; }
+      [ -z "$store" ] || NOTES="${NOTES}this worktree's git folder is $(safe "$store"), not a main checkout's .git$used; if the repo's main checkout is somewhere else, its rung is not shown$NL"
       home "$main" || { climb "$next" above "$main"; next=$main; }
       [ -z "$store" ] || add repo "$store"
       add repo "$main"; fi
-    [ "$label" != low ] || label=shared; IN_CHECKOUT=1; d=$next
+    [ "$label" != low ] || { label=shared; IN_CHECKOUT=1; }; d=$next
   done
+  [ -n "$d" ] || ROOT=1   # the walk got to /, whose folder goes on last, above everything else
 }
 
 # ---- one folder ----
@@ -195,25 +198,32 @@ if [ -n "${1:-}" ]; then
   [ -d "$1" ] || { echo "orders.sh: $1 is not a folder that can be seen from here" >&2; exit 1; }
   echo "$HEADER"; show "$(phys "$1" || printf '%s' "$1")"; exit $((RC * CHECK))
 fi
-if ! { HERE=$(phys .) && [ . -ef "$HERE" ]; }; then
-  lost="the ladder could not be worked out from this directory (it is gone or cannot be read): orders you cannot see may bind you"
+lost() {  # lost WHY: say that there is no ladder to go by, and stop
+  local lost="the ladder could not be worked out from this directory ($1): orders you cannot see may bind you"
   case $MODE in view) echo "$HEADER"; echo "$lost"; exit $CHECK ;; folders) printf 'unknown\t%s\n' "$lost" ;; esac
   echo "orders.sh: $lost" >&2; exit 1
-fi
+}
+{ HERE=$(phys .) && [ . -ef "$HERE" ]; } || lost "it is gone or cannot be read"
 climb "${HERE%/}" low ""
 case "$PWD" in "$HERE") ;; /*) if [ "$PWD" -ef . ]; then   # reached through a symlink: what is above the link covers it too
-  d=${PWD%/*}; while [ -n "$d" ]; do if p=$(phys "$d"); then add above "$p"; else unknown "$d" "cannot be followed"; fi; d=${d%/*}; done
+  d=${PWD%/*}; below=$HERE; while [ -n "$d" ]; do
+    if p=$(phys "$d"); then p=${p%/}; { [ "$p" = "${below%/*}" ] && [ "$below" != "$REAL" ]; } || climb "$p" above ""; below=$p   # a parent was walked with its child
+    else unknown "$d" "cannot be followed"; fi; d=${d%/*}; done
 fi ;; esac
-[ -z "$MACH" ] || add machine "$MACH"
+[ $ROOT = 0 ] || add above /; [ -z "$MACH" ] || add machine "$MACH"
+next_row() {  # the first line of ROWS -> reach, bus. No here-string or process substitution: a sandbox may have no /tmp or /dev/fd
+  [ -n "$ROWS" ] || return 1; reach=${ROWS%%"$NL"*}; ROWS=${ROWS#*"$NL"}; bus=${reach#*"$TAB"}; reach=${reach%%"$TAB"*}
+}
 all=$HIGHEST_FIRST; HIGHEST_FIRST=""; top=workspace
-while IFS=$TAB read -r reach bus; do
+ROWS=$all; while next_row; do
   [ "$reach" != low ] || { reach=shared; [ $IN_CHECKOUT = 0 ] || reach=work; }
   [ "$reach" != shared ] || { reach=$top; top=above; }   # the highest shared one is the workspace, the rest are above
   HIGHEST_FIRST="$HIGHEST_FIRST$reach$TAB$bus$NL"; LADDER="$reach$TAB$bus$NL$LADDER"
-done < <(printf '%s' "$all"); problem=""
+done; problem=""
+[ -z "$all" ] || [ -n "$LADDER" ] || lost "the rungs found could not be listed"
 [ -z "$UNKNOWN" ] || problem="The ladder is incomplete: $UNKNOWN. A rung may be missing, and its orders may bind you."
 [ -n "$MACH" ] || problem="$problem${problem:+ }The machine's directory cannot be found or entered, so no lock can be seen or taken."
-[ -n "$LADDER$problem$NOTES$HIDDEN" ] || exit 0
+[ -n "$LADDER$problem$NOTES" ] || exit 0
 if [ $MODE = folders ]; then
   [ -z "$UNKNOWN" ] || printf 'unknown\t%s\n' "$UNKNOWN"
   printf '%s' "$LADDER"; [ -n "$problem" ] || exit 0
@@ -221,21 +231,21 @@ if [ $MODE = folders ]; then
 fi
 if [ $MODE = asks ]; then
   n=${ME//./\\.}
-  while IFS=$TAB read -r reach bus; do
+  ROWS=$LADDER; while next_row; do
     case "$reach" in machine|skipped|unreachable) continue ;; esac
     [ -f "$bus/asks.md" ] && [ -r "$bus/asks.md" ] || continue
     grep -aE "^[^ ]+ ([^ ]+ (ASK|ANSWER) to ($n|all)|$n (ASK|ANSWER) to [^ ]+): " "$bus/asks.md" | tr -d '\000-\010\013-\037\177' | sed -e $'s/\302[\200-\237]//g' -e "s/^/$reach: /"
-  done < <(printf '%s' "$LADDER") | sort -s -k 2,2 | tail -n 40   # by time, whichever rung a line is on
-  while IFS=$TAB read -r reach bus; do
+  done | sort -s -k 2,2 | tail -n 40   # by time, whichever rung a line is on
+  ROWS=$LADDER; while next_row; do
     case "$reach:$bus" in machine:*|skipped:*|*":$MACH/.agentbus") continue ;; esac
     absent "$bus/asks.md" || { [ -f "$bus/asks.md" ] && [ -r "$bus/asks.md" ]; } || echo "cannot be read, so asks may be missing here: $bus/asks.md"
-  done < <(printf '%s' "$LADDER")
+  done
   [ -z "$problem" ] || echo "$problem"; exit 0
 fi
 echo "$HEADER"; skipped=""; [ -z "$problem" ] || { RC=1; echo "$problem"; }
-printf '%s' "$NOTES"; [ -z "$HIDDEN" ] || echo "AGENTBUS_SEE_MAIN=0: the main checkout's rung is left out"
-while IFS=$TAB read -r reach bus; do
-  dir=${bus%/.agentbus}; covers="${dir:-/} and everything under it"
+printf '%s' "$NOTES"
+ROWS=$HIGHEST_FIRST; while next_row; do
+  dir=${bus%/.agentbus}; dir=${dir:-/}; covers="$dir and everything under it"
   case "$reach" in
     skipped) RC=1; skipped="$skipped $bus"; continue ;;
     unreachable) RC=1
@@ -245,6 +255,6 @@ while IFS=$TAB read -r reach bus; do
     repo) covers="$covers, and its worktrees" ;;
   esac
   echo "$reach rung: $bus (covers $covers)"; show "$bus"
-done < <(printf '%s' "$HIGHEST_FIRST")
+done
 [ -z "$skipped" ] || echo "skipped (not a real folder of yours, or a path this cannot print), never read or written:$skipped. Its orders may bind you: ask the lead."
 exit $((RC * CHECK))

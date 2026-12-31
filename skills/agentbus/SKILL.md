@@ -4,7 +4,6 @@ description: "Keep a group of agents grounded: lasting rules and decisions go in
 ---
 
 # agentbus
-
 What agents working together need to share comes in two kinds, kept in two places.
 
 - **Lasting**: rules of conduct, product and architecture decisions, facts about the environment. They live in the repo's tracked instruction files, so every worktree, machine and agent gets them from git.
@@ -13,7 +12,7 @@ What agents working together need to share comes in two kinds, kept in two place
 Each `.agentbus/` folder is a rung of a ladder. The script finds the rungs that cover you, from `work` (your worktree) through `repo` and `workspace` to `machine`, and each kind of entry travels one way:
 
 - **An order flows down** from the rung it is written on. All the orders above you bind together.
-- **A repo's rung** sits in its main checkout and reaches every worktree of that repo, wherever the worktree is, as long as the worktree's `.git` file leads to it. Not followed: a main checkout whose own `.git` is a symlink or a pointer to a folder elsewhere, or a path with a line break in it.
+- **A repo's rung** sits in its main checkout and reaches every worktree of that repo, wherever the worktree is, as long as the worktree's `.git` file leads to it.
 - **A workspace's rung** sits in a directory above the repos and reaches everything under it, repos symlinked into it when you enter them by that path, and the worktrees of the repos under it. Any rung in between is called `above`.
 - **A lock** is always in one place for the whole machine, the directory `bash "$A" --locks` prints: `.agentbus/locks` in the real home directory, even where a sandbox has changed `$HOME`.
 - **An ask** goes to the highest rung below the machine's and is read from every rung.
@@ -35,7 +34,9 @@ See what is in force when you start, each time you finish a step, and when you p
 bash "$A"                                   # what is in force, every rung
 ```
 
-It prints every rung, highest first, with its path. If it prints nothing, no rung covers you: say so in your report and carry on. If it says the ladder is incomplete or could not be worked out, that a rung is skipped, or that a rung, a folder or an order could not be reached or read, orders you cannot see may bind you: read that rung's `orders/` yourself if you can (never a skipped one's), say so in your report, and ask the lead.
+It prints every rung, highest first, with its path. If it prints nothing, no rung covers you: say so in your report and carry on. If it says the ladder is incomplete or could not be worked out, that a rung is skipped, or that a rung, a folder or an order could not be reached or read, orders you cannot see may bind you: read that rung's `orders/` yourself if you can (never a skipped one's), say so in your report, and ask the lead. A line that says a worktree's "git folder is" somewhere other than a main checkout's `.git` is a note: carry on, and ask the lead only if you expected a rung that is not listed. A line that starts `AGENTBUS_SEE_MAIN=0` names a rung that setting keeps from you: carry on, and ask the lead only if you expected to see it.
+
+The script follows real directories and the worktree pointers git writes, and it has limits. It may miss a rung, with no note, for a worktree of a submodule (the submodule's own rung), a worktree of a separate git folder that is itself named `.git`, a main checkout whose `.git` is a symlink, or a path with a line break in it. Of an order longer than 64 KB it reads only the start. From inside your home directory, rungs above it are not used.
 
 ## Orders
 
@@ -95,7 +96,7 @@ Answer what is addressed to you, release your locks, and report the orders you s
 
 ## Lead only
 
-Each rung has one lead at a time: the agent the person talks to about that workspace, repo or worktree, unless a brief names another. Only the lead writes in `orders/`, and anything there binds. For asks and locks the lead uses its own name, like `claude-shop-lead`, never plain `lead`. Agents write to it as `lead`, so it reads its asks twice, with `bash "$A" --asks lead` and under its own name. Stand in the directory that covers exactly what the order limits: the main checkout for one repo's agents, the workspace directory for all of them, the worktree for that worktree alone. A hold on one branch goes on the repo rung and names the branch in its text. To make a rung or write an order, start the command with:
+Each rung has one lead at a time: the agent the person talks to about that workspace, repo or worktree, unless a brief names another. Only the lead writes in `orders/`, and anything there binds. For asks and locks the lead uses its own name, like `claude-shop-lead`, never plain `lead`. Agents write to it as `lead`, so it reads its asks twice, with `bash "$A" --asks lead` and under its own name. Stand in the directory that covers exactly what the order limits: the main checkout for one repo's agents, the workspace directory for all of them, the worktree for that worktree alone. If the repo is bare and has no main checkout, stand in the folder that holds the bare repo. A hold on one branch goes on the repo rung and names the branch in its text. To make a rung or write an order, start the command with:
 
 ```sh
 BUS="$(pwd -P)/.agentbus"                   # the rung you are standing on
@@ -105,7 +106,7 @@ Make the rung if it is not there. A worktree needs its own only when several age
 
 ```sh
 mkdir -p "$BUS/orders" && chmod 700 "$BUS" && touch "$BUS/asks.md"
-git rev-parse --git-dir >/dev/null 2>&1 && { grep -qxF '.agentbus/' "$(git rev-parse --git-path info/exclude)" || echo '.agentbus/' >> "$(git rev-parse --git-path info/exclude)"; }
+git rev-parse --git-dir >/dev/null 2>&1 && { grep -qxF '.agentbus/' "$(git rev-parse --git-path info/exclude)" || printf '\n%s\n' '.agentbus/' >> "$(git rev-parse --git-path info/exclude)"; }
 ```
 
 Write an order, one statement per order. SLUG is a few words, like `no-merges`. The file's name starts with the time, and an existing file is never overwritten:

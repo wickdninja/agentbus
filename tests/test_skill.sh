@@ -87,6 +87,9 @@ lead "$R" "$B_CREATE"
 lead "$R" "$B_CREATE"    # a second run changes nothing
 lead "$WS" "$B_CREATE"   # the workspace is not a git repo: the folder is made, nothing is added to an exclude file
 check "the folder is made in the main checkout, private" '[ -d "$BUS/orders" ] && [ -f "$BUS/asks.md" ] && [ "$(ls -ld "$BUS" | cut -c1-10)" = "drwx------" ]'
+# bug: a last line with no line end in the exclude file runs into the new one, so neither is ignored
+git init -q "$T/noeol" && printf 'xxx' > "$T/noeol/.git/info/exclude"; lead "$T/noeol" "$B_CREATE"
+check "an exclude file with no final line end keeps its last line, and gets the folder on one of its own" '[ "$(grep -cxF -e xxx -e .agentbus/ "$T/noeol/.git/info/exclude")" = 2 ] && [ -z "$(git -C "$T/noeol" status --porcelain)" ]'
 check "the workspace folder is made too" '[ -d "$BUSA/orders" ]'
 check "the folder is not made in the worktree" '[ ! -e "$WT/.agentbus" ]'
 check "git ignores it, listed once" '[ -z "$(git -C "$R" status --porcelain)" ] && [ "$(grep -cxF ".agentbus/" "$R/.git/info/exclude")" = 1 ]'
@@ -152,6 +155,11 @@ check "a rung that cannot be looked at is unreachable, not absent" 'blind --fold
 check "a .git that cannot be looked at makes the ladder incomplete" 'blind | sed -n 2p | grep -q "^The ladder is incomplete: $HOME/src/.git cannot be seen from here"'
 # bug: an unreachable machine folder is said to hold orders that bind
 check "an unreachable machine rung speaks of locks, not orders" 'v=$(AGENTBUS_MACHINE="$T/outside" blind); echo "$v" | grep -qx "the machine rung at $T/outside could not be reached from here: no lock can be seen or taken" && ! echo "$v" | grep "$T/outside" | grep -q "bind you" && ! AGENTBUS_MACHINE="$T/outside" blind --check >/dev/null'
+# bug: the walk stops below /, so a folder in / is never looked at. Only root can make one, so an ls that is refused there stands in
+mkdir "$T/blindroot"; printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" != /.agentbus ] || { echo "ls: $a: Operation not permitted" >&2; exit 1; }; done\nexec /bin/ls "$@"\n' > "$T/blindroot/ls"; chmod +x "$T/blindroot/ls"
+if [ ! -e /.agentbus ]; then
+  check "a folder in / is looked at from everywhere, / too, and is the highest rung" 'for d in / /usr/bin "$WT" "$OUT"; do (cd "$d" && PATH="$T/blindroot:$PATH" bash "$ORDERS") | grep "rung" | sed -n 1p | grep -qxF "the rung at / could not be reached from here; its orders may bind you: ask the lead" || exit 1; done; [ "$(folders "$WT" PATH="$T/blindroot:$PATH" 2>/dev/null)" = "work=~/src/ws/wt $B $A unreachable= " ]'
+fi
 # bug: a mistyped option is taken for a folder that does not exist, which looks like "nothing in force"
 check "an unknown option, and a bad name for --asks, exit 2" '(cd "$WT"; bash "$ORDERS" --folder; [ $? = 2 ] && { bash "$ORDERS" --asks "B b"; [ $? = 2 ]; } && { bash "$ORDERS" --asks Bob; [ $? = 2 ]; } && { bash "$ORDERS" --asks; [ $? = 2 ]; }) 2>/dev/null'
 
@@ -190,6 +198,8 @@ check "two worktrees around each other's main checkout: the walk ends and loses 
 # bug: a relative pointer (worktree.useRelativePaths), or one with no line end, is not followed
 mkdir -p "$WS/rel/d"; printf 'gitdir: ../repo/.git/worktrees/wt' > "$WS/rel/.git"
 check "a relative pointer is followed" '[ "$(folders "$WS/rel/d")" = "$B $A $M " ]'
+# bug: a doubled or a trailing slash in a pointer hides that it is a worktree's
+for p in "$R/.git/worktrees//wt" "$R/.git/worktrees/wt/" "$R//.git///worktrees/wt//" "../repo/.git//worktrees/wt/"; do printf 'gitdir: %s\n' "$p" > "$WS/rel/.git"; check "a pointer with extra slashes is followed (${p#"$HOME"/src/})" '[ "$(folders "$WS/rel/d")" = "$B $A $M " ]'; done
 # bug: a .git file nobody can follow is taken for "no checkout here", and the repo rung is lost without a word
 mkdir -p "$WS/broken/d"
 for p in 'nonsense' '' 'gitdir:' 'gitdir: '; do printf '%s\n' "$p" > "$WS/broken/.git"; check "a .git file holding '$p' makes the ladder incomplete" 'incomplete "$WS/broken/d" "cannot be read as a pointer"'; done
@@ -213,11 +223,17 @@ clean() { ( cd "$1" && bash "$ORDERS" --check && bash "$ORDERS" --folders && bas
 # bug: only a folder called .git is taken for a repo's, so the order beside a .bare folder is missing without a word
 git clone -q --bare "$R" "$X/ws/proj/.bare" 2>/dev/null; git -C "$X/ws/proj/.bare" worktree add -q ../../../out/feat -b feat 2>/dev/null; rung_at "$X/ws/proj" 'proj hold'; rung_at "$X/ws" 'above proj hold'
 check "a worktree of a .bare folder sees the folder that holds it, what is above, and a note" '[ -f "$X/out/feat/.git" ] && seen "$X/out/feat" "proj hold" && noted "$X/ws/proj/.bare" && seen "$X/out/feat" "above proj hold" && [ "$(folders "$X/out/feat")" = "repo=~/x/ws/proj workspace=~/x/ws $M " ] && clean "$X/out/feat"'
-# bug: with AGENTBUS_SEE_MAIN=0 the view is empty, or a rung is left out without a word
-check "AGENTBUS_SEE_MAIN=0 says what it leaves out, in a worktree only, and nothing else goes" '(export AGENTBUS_SEE_MAIN=0; L="AGENTBUS_SEE_MAIN=0: the main checkout'\''s rung is left out"
-  for d in "$X/out/feat" "$OUT"; do (cd "$d" && bash "$ORDERS") > "$T/sm"; [ "$(grep -cxF "$L" "$T/sm")" = 1 ] && ! grep -q "^repo rung" "$T/sm" && clean "$d" || exit 1; done; ! seen "$X/out/feat" "proj hold" && seen "$X/out/feat" "above proj hold" && ! (cd "$R" && bash "$ORDERS") | grep -qF "$L")'
-rm -r "$X/ws/.agentbus" "$X/ws/proj/.agentbus"; mv "$HOME/.agentbus" "$T/mach"
-check "nor is the view empty when that was the only rung, or when there is none" '(cd "$X/out/feat" && AGENTBUS_SEE_MAIN=0 bash "$ORDERS") | grep -q "rung is left out$" && seen "$X/out/feat" x; noted "$X/ws/proj/.bare" && clean "$X/out/feat"'
+# bug: with AGENTBUS_SEE_MAIN=0 a rung is left out without a word, or without its path, or the note says it is used
+left() { ( cd "$1" && AGENTBUS_SEE_MAIN=0 bash "$ORDERS" ) > "$T/sm"; sed -n 's/^AGENTBUS_SEE_MAIN=0: this rung of the main checkout is left out: //p' "$T/sm" | tr '\n' ' '; }   # left DIR: the paths the view says it leaves out
+short() { grep -qxF "this worktree's git folder is $1, not a main checkout's .git; if the repo's main checkout is somewhere else, its rung is not shown" "$T/sm" && ! grep -q "are used" "$T/sm"; }   # short GITFOLDER: the note of that view claims no rung
+check "AGENTBUS_SEE_MAIN=0 names the folder it leaves out, in a worktree only, and nothing else goes" '[ "$(left "$X/out/feat")" = "$X/ws/proj/.agentbus " ] && short "$X/ws/proj/.bare" && [ "$(left "$OUT")" = "$BUS " ] && [ -z "$(left "$R")" ] &&
+  (export AGENTBUS_SEE_MAIN=0; for d in "$X/out/feat" "$OUT"; do (cd "$d" && bash "$ORDERS") > "$T/sm"; ! grep -q "^repo rung" "$T/sm" && clean "$d" || exit 1; done; ! seen "$X/out/feat" "proj hold" && seen "$X/out/feat" "above proj hold")'
+mkdir "$X/ws/proj/.bare/.agentbus"
+check "and names both, when the bare repo and the folder that holds it each have one" '[ "$(left "$X/out/feat")" = "$X/ws/proj/.bare/.agentbus $X/ws/proj/.agentbus " ]'
+rmdir "$X/ws/proj/.bare/.agentbus"; rm -r "$X/ws/.agentbus"; mv "$HOME/.agentbus" "$T/mach"
+check "the view is not empty when that was the only rung" '[ "$(left "$X/out/feat")" = "$X/ws/proj/.agentbus " ]'
+rm -r "$X/ws/proj/.agentbus"
+check "nor when there is none, and then nothing is said to be left out" '[ -z "$(left "$X/out/feat")" ] && short "$X/ws/proj/.bare" && seen "$X/out/feat" x; noted "$X/ws/proj/.bare" && clean "$X/out/feat"'
 # bug: a folder inside a bare repo is never looked at
 git clone -q --bare "$R" "$X/srv/bare.git" 2>/dev/null; git -C "$X/srv/bare.git" worktree add -q "$X/out/b" -b b 2>/dev/null; rung_at "$X/srv/bare.git" 'bare hold'
 check "a worktree of a bare repo sees the folder inside that repo" 'seen "$X/out/b" "bare hold" && noted "$X/srv/bare.git" && [ "$(folders "$X/out/b")" = "repo=~/x/srv/bare.git " ]'
@@ -225,6 +241,9 @@ check "a worktree of a bare repo sees the folder inside that repo" 'seen "$X/out
 git clone -q --bare "$R" "$OUT/fix/in.git" 2>/dev/null; git clone -q --bare "$R" "$OUT/top.git" 2>/dev/null; for n in fix/in top; do git -C "$OUT/$n.git" worktree add -q "$X/out/${n##*/}" -b "${n##*/}" 2>/dev/null; done
 check "a bare repo kept inside a worktree: that worktree's own repo is still followed" 'for n in in top; do folders "$X/out/$n" | grep -qF "$B $A " || exit 1; done'
 mv "$OUT/fix" "$OUT/top.git" "$X/srv/"
+# bug: a worktree that holds its own bare repo is taken for a main checkout, and the folder inside that repo is lost
+git clone -q --bare "$R" "$X/own/in.git" 2>/dev/null; git -C "$X/own/in.git" worktree add -q "$X/moved" -b own 2>/dev/null; mv "$X/moved/.git" "$X/own/.git"; rung_at "$X/own/in.git" 'inner hold'; rung_at "$X/own" 'own hold'
+check "a bare repo inside its own worktree keeps its own rung" 'seen "$X/own" "inner hold" && noted "$X/own/in.git" && seen "$X/own" "own hold" && [ "$(left "$X/own")" = "$X/own/in.git/.agentbus " ]'
 # bug: with a separate git folder the main checkout cannot be found, and the empty view reads as "no rung covers you"
 mkdir "$X/sep"; git init -q -b main --separate-git-dir "$X/sep/store" "$X/sepmain" && G -C "$X/sepmain" commit -q --allow-empty -m init; git -C "$X/sepmain" worktree add -q "$X/out/s" -b s; rung_at "$X/sepmain" 'sep hold'
 check "a worktree of a separate git folder says its main checkout may be elsewhere" 'seen "$X/out/s" "sep hold"; noted "$X/sep/store" && [ "$(wc -l < "$T/seen" | tr -d " ")" = 2 ] && clean "$X/out/s" && seen "$X/sepmain" "sep hold"'
@@ -243,6 +262,17 @@ check "a rung beside the main checkout, named by the start of its name, is kept"
 # bug: a repo linked into a workspace sees nothing of that workspace
 mkdir "$X/desk"; ln -s "$X/cabin" "$X/desk/cabin"; rung_at "$X/desk" 'desk hold'; mkdir "$X/cabin/deep"
 check "from the path through a link the workspace around the link is seen, once; from the real path it is not" 'for d in "$X/desk/cabin" "$X/desk/cabin/deep"; do seen "$d" "desk hold" && [ "$(folders "$d")" = "above=~/x/desk " ] || exit 1; done; ! seen "$X/cabin" "desk hold"'
+# bug: a worktree met only on the path through a link is not followed, so its main checkout and the workspace above that are lost
+for n in 1 2; do git init -q -b main "$X/ws$n/r" && G -C "$X/ws$n/r" commit -q --allow-empty -m init; git -C "$X/ws$n/r" worktree add -q "$X/out/w$n" -b "w$n"; rung_at "$X/ws$n/r" "r$n hold"; rung_at "$X/ws$n" "ws$n hold"; done
+mkdir -p "$X/else/data/deep" "$X/out/w2/hop"; ln -s "$X/else/data" "$X/out/w1/data"; ln -s "$X/out/w2/hop" "$X/out/w1/hop"; ln -s "$X/else/data" "$X/out/w2/hop/data"
+check "through a link inside a worktree the main checkout and its workspace are seen" 'for d in "$X/out/w1/data" "$X/out/w1/data/deep"; do seen "$d" "r1 hold" && seen "$d" "ws1 hold" && [ "$(folders "$d")" = "repo=~/x/ws1/r above=~/x/ws1 " ] && clean "$d" || exit 1; done; ! seen "$X/else/data" "r1 hold"'
+check "through two links, in two worktrees, both repos and both workspaces are seen" 'for h in "r1 hold" "ws1 hold" "r2 hold" "ws2 hold"; do seen "$X/out/w1/hop/data" "$h" || exit 1; done'
+# bug: a pointer nobody can follow, or a directory that cannot be entered, on the path through a link is passed over in silence
+mkdir "$X/brk"; echo nonsense > "$X/brk/.git"; ln -s "$X/else/data" "$X/brk/data"
+says() { ( cd "$1" && bash "$ORDERS" ) | sed -n 2p | grep -qxF "The ladder is incomplete: $2. A rung may be missing, and its orders may bind you." && ! ( cd "$1" && bash "$ORDERS" --check ) >/dev/null; }   # says DIR WHY: once
+check "a broken pointer on that path makes the ladder incomplete, said once" 'says "$X/brk/data/deep" "$X/brk/.git cannot be read as a pointer to a git folder"'
+mkdir "$T/noenv"; printf '#!/bin/bash\n[ "$PWD" != "%s" ] || { echo nonsense; exit 0; }\nexec /usr/bin/env "$@"\n' "$X/desk" > "$T/noenv/env"; chmod +x "$T/noenv/env"
+check "so does a directory on that path that cannot be followed" '(PATH="$T/noenv:$PATH"; says "$X/desk/cabin" "$X/desk cannot be followed")'
 ln -s "$HOME" "$T/hl"; mkdir "$HOME/.agentbus"
 check "a home reached through a link is still only the machine" '[ "$(folders "$T/hl/x/cabin")" = "$M " ] && [ "$(folders "$T/hl/x/desk")" = "workspace=~/x/desk $M " ]'
 rmdir "$HOME/.agentbus"; mv "$T/mach" "$HOME/.agentbus"; rm "$T/hl"; mv "$X" "$T/x-done"
@@ -372,6 +402,19 @@ put m1 'one\nuntil: x\n'; put m2 'two\nuntil: x\n'; put stays 'stays\nuntil: x\n
 check "one order moved while it is read: the list is made again, with the others in it" 'v=$(PATH="$T/movers:$PATH" view); [ "$(printf "%s\n" "$v" | section "$NOW" | wc -l | tr -d " ")" = 2 ] && [ "$(ls "$O" | wc -l | tr -d " ")" = 2 ] && ! printf "%s\n" "$v" | grep -q "kept changing"'
 printf '#!/usr/bin/env bash\ncase "$1" in */m[0-9]*) mv "$1" "${1}x" ;; esac\nexec "%s" "$@"\n' "$REALFIND" > "$T/movers/find"
 check "one that never settles: the view says so, and --check fails" 'v=$(PATH="$T/movers:$PATH" view); printf "%s\n" "$v" | grep -q "^orders/ kept changing while it was read" && printf "%s\n" "$v" | grep -q "stays" && (PATH="$T/movers:$PATH"; fails)'
+clear_orders "$BUS"
+
+# ---- the caller's shell and sandbox -------------------------------------------------------------------------------
+put a 'first hold\nuntil: x\n'; put b 'second hold\nuntil: y\n'; (cd "$WT" && bash "$ORDERS") > "$T/plain"
+# bug: options the caller exported cut the view short, stop file names from matching, or break the parsing on bash 3.2
+for e in SHELLOPTS=errexit:noglob:nounset SHELLOPTS=errexit:noclobber:pipefail:allexport:keyword BASHOPTS=failglob:nocasematch:xpg_echo:extglob POSIXLY_CORRECT=1; do
+  check "with $e in the environment the view is the same, every order in it" '[ "$(grep -cE "(first hold \| until: x|second hold \| until: y)$" "$T/plain")" = 2 ] && (cd "$WT" && env "$e" bash "$ORDERS" --check) 2>"$T/err" | cmp -s - "$T/plain" && [ ! -s "$T/err" ]'
+done
+# bug: a sandbox without /dev/fd (process substitution) or a writable /tmp (here-strings, here-documents) empties the view, with exit 0
+check "the script uses no process substitution, here-string or here-document" '! grep -q "<(\|<<" "$ORDERS"'
+# bug: rungs were found, the loop over them gave nothing, and the empty view reads as "no rung covers you"
+sed 's/^next_row() {/next_row() { return 1; }; unused() {/' "$ORDERS" > "$T/norows.sh"
+check "if the rungs found cannot be listed, the view says so and --check fails" '! cmp -s "$ORDERS" "$T/norows.sh" && (cd "$WT" && bash "$T/norows.sh") | sed -n 2p | grep -q "^the ladder could not be worked out" && ! (cd "$WT" && bash "$T/norows.sh" --check) >/dev/null 2>&1'
 clear_orders "$BUS"
 
 # ---- the lead writes, ends and renews ----------------------------------------------------------------------------
@@ -568,7 +611,7 @@ check "1000 appends of about 480 characters from 4 agents at once: every one the
 # ---- the skill file and the plugin ------------------------------------------------------------------------------
 check "frontmatter names the skill and describes it" '[ "$(sed -n 1p "$SKILL")" = "---" ] && [ "$(sed -n 2p "$SKILL")" = "name: agentbus" ] && sed -n 3p "$SKILL" | grep -q "^description: \"..*\"$"'
 check "the skill stays short (160 lines at most)" '[ "$(wc -l < "$SKILL" | tr -d " ")" -le 160 ]'
-check "the script stays short (250 lines at most)" '[ "$(wc -l < "$ORDERS" | tr -d " ")" -le 250 ]'
+check "the script stays short (260 lines at most)" '[ "$(wc -l < "$ORDERS" | tr -d " ")" -le 260 ]'
 for rule in 'only if it does not exist yet (`set -C`)' 'Go on only if it printed `GOT-IT`' 'a locked thing is never used without its lock' "Never remove another agent's lock" 'Only the person you work for clears it' \
   'is always in one place for the whole machine' 'goes to the highest rung below the machine' 'reaches every worktree of that repo' 'flows down' 'never loosen it' 'follow the higher one and ask' 'still limits you' 'only when several agents share that worktree' \
   'Only the lead writes in `orders/`, and anything there binds' 'every file there binds until the lead moves it out' 'never write, touch, edit or move anything in `orders/`' 'where every order says how it ends' 'agents keep seeing it until the edit reaches their branch' 'It never decides that an order is over, and neither do you' 'nothing ends an order except you moving it' 'copied from the view each time, never remembered' 'write the new one first, then end the old one' 'You end that order by hand' 'Every file there binds, whatever it says about its end' 'is not an empty one' 'ask before doing what one forbids' 'HOW IT ENDS is words for people and agents: a date and time in UTC' 'in the folder of the rung that holds the order' 'under 500 bytes' 'Two sessions must never share a name' 'do not assume that nothing binds you' 'If you cannot write there you have no lock' 'never replaces them' 'edit it where it stands' 'follow the code and report the difference' 'This never overrides a rule or limit the person set' 'For an order or a lock, never carry on' \
