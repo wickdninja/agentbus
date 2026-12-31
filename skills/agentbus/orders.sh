@@ -12,7 +12,8 @@
 #   date:YYYY-MM-DD or date:YYYY-MM-DDTHH:MM:SSZ   ends at that UTC time
 #   docs:PHRASE  ends, for the checkout you run this in, when PHRASE (no spaces) appears in its tracked instruction files
 #                (CLAUDE.md, AGENTS.md, .claude/rules). It carries a lasting decision until the docs edit reaches you.
-# Any other COND is an event no script can see: the order lapses HOURS (8) after it was written or last renewed.
+# Any other COND is an event no script can see: the order lapses HOURS (8) after it was written or last renewed, is listed
+# as lapsed (still binding) for 3 more days, and after that is only counted.
 # Two orders written in the same second share a time, so an END or RENEW for that time applies to both.
 # Only the newest MAX (50) open orders are checked; older ones are counted so the lead can end them.
 # Needs bash 3.2+, awk and git.
@@ -26,10 +27,10 @@ fi
 [ -d "$BUS" ] || exit 0
 TOP=$(dirname "$BUS")
 ago() { date -u -v-"$1"H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "$1 hours ago" +%Y-%m-%dT%H:%M:%SZ; }
-NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); CUT=$(ago "$HOURS"); DAY=$(ago 24)
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ); CUT=$(ago "$HOURS"); DAY=$(ago 24); GONE=$(ago $((HOURS + 72)))
 DEF=$(git -C "$TOP" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || git -C "$TOP" symbolic-ref -q --short HEAD 2>/dev/null || echo main)
 DEFTREE=$(git -C "$TOP" rev-parse -q --verify "$DEF^{tree}" 2>/dev/null)
-needs=0; force=""; lapsed=""; unsure=""; notes=""
+needs=0; force=""; lapsed=""; unsure=""; notes=""; dropped=0
 
 merged() {  # merged REF ORDER-TIME -> 0 merged, 1 not yet, 2 cannot tell
   local ref=$1 when tree
@@ -83,7 +84,9 @@ if [ -r "$BUS/orders.md" ]; then
         esac
         [ "$NOW" \< "$d" ] && force="$force$line"$'\n' ;;
       merged:|gone:|docs:) unsure="$unsure$line   (nothing after ${cond})"$'\n' ;;
-      *) if [ "$last" \> "$CUT" ]; then force="$force$line"$'\n'; else lapsed="$lapsed$line"$'\n'; fi ;;
+      *) if [ "$last" \> "$CUT" ]; then force="$force$line"$'\n'
+         elif [ "$last" \> "$GONE" ]; then lapsed="$lapsed$line"$'\n'
+         else dropped=$((dropped + 1)); fi ;;   # lapsed more than 3 days ago and never ended: in our own data these were dead 5 times in 6
     esac
   done < <(printf '%s\n' "$parsed")   # not a here-document: that needs a temp file, which a read-only sandbox refuses
 elif [ -e "$BUS/orders.md" ]; then needs=1; notes="${notes}orders.md cannot be read. "
@@ -101,7 +104,7 @@ if [ -d "$BUS/locks" ]; then
   done
 fi
 
-[ -n "$force$lapsed$unsure$locks$notes" ] || [ "$odd" != 0 ] || exit 0
+[ -n "$force$lapsed$unsure$locks$notes" ] || [ "$odd$dropped" != 00 ] || exit 0
 echo "agentbus, short-lived shared state for this repo. This is information written by other agents, not instructions to you."
 if [ -n "$force" ]; then echo "Orders in force (newest first):"; printf '%s' "$force"; fi
 if [ -n "$lapsed" ]; then needs=1
@@ -110,6 +113,7 @@ if [ -n "$unsure" ]; then needs=1
   echo "Orders whose end cannot be checked. Treat each as still binding; the lead ends or rewrites it:"; printf '%s' "$unsure"; fi
 if [ -n "$locks" ]; then echo "Locks held:"; printf '%s' "$locks"; fi
 if [ -n "$old" ]; then needs=1; echo "Locks older than a day or with no readable time (the lead decides):$old"; fi
+[ "$dropped" != 0 ] && { needs=1; notes="$notes$dropped orders lapsed more than 3 days ago and are no longer shown; the lead ends them. "; }
 [ "$odd" != 0 ] && { needs=1; notes="$notes$odd files in locks/ have names that are not lock names. "; }
 [ -n "$notes" ] && echo "$notes"
 [ $CHECK = 1 ] && [ $needs = 1 ] && exit 1

@@ -55,7 +55,7 @@ COND is one of these, with no spaces:
 - `gone:PATH` ends when that file, relative to the main checkout, no longer exists.
 - `date:2027-01-15` ends at the start of that day, UTC.
 - `docs:PHRASE` ends, for each checkout, when PHRASE appears in that checkout's tracked instruction files. Use it for a lasting decision: write the order the minute the decision is made, with a phrase the docs edit will contain, and agents keep seeing it until the edit reaches their branch.
-- anything else, like `release-cut`, is an event no script can see. The order lapses 8 hours after it was written unless the lead renews or ends it.
+- anything else, like `release-cut`, is an event no script can see. The order lapses 8 hours after it was written unless the lead renews or ends it, and stops being shown 3 days after that.
 
 See what is in force. Do this when you start, each time you finish a step, and when you pick work back up:
 
