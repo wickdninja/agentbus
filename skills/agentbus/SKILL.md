@@ -1,14 +1,16 @@
 ---
 name: agentbus
-description: "Keep a group of agents on one repo grounded: lasting rules and decisions go in the repo's tracked instruction files, and short-lived orders, locks and questions go in a shared folder where every order says how it ends. Use when two or more agents, sessions or worktrees work on the same repo, or when the person you work for decides something other agents must follow."
+description: "Keep a group of agents grounded: lasting rules and decisions go in tracked instruction files, and short-lived orders, locks and questions go in `.agentbus/` folders that compose by directory (a workspace, a repo, a worktree), where every order says how it ends. Use when two or more agents, sessions or worktrees share work, or when the person you work for decides something other agents must follow."
 ---
 
 # agentbus
 
-What agents on one repo need to share comes in two kinds, kept in two places.
+What agents working together need to share comes in two kinds, kept in two places.
 
 - **Lasting**: rules of conduct, product and architecture decisions, facts about the environment. They live in the repo's tracked instruction files, so every worktree, machine and agent gets them from git.
-- **Short-lived**: orders and holds, locks, questions. They live in `.agentbus/`, a folder in the repo's main checkout that every worktree shares and git ignores. Nothing there is meant to last.
+- **Short-lived**: orders and holds, locks, questions. They live in `.agentbus/` folders, which git ignores. Nothing there is meant to last.
+
+A `.agentbus/` folder covers the directory it sits in and everything under it, so folders compose the way instruction files do. One in a workspace directory covers every repo and worktree inside it. One in a repo's main checkout covers that checkout. One in a worktree covers that one piece of work. You see every folder in your directory and the directories above it, nearest first. A worktree that sits outside the main checkout does not see the main checkout's folder: what both must see goes in a folder above both.
 
 Do not store what git, the code or the issue tracker already answers: who is editing what (use one worktree per agent), what landed, what is done.
 
@@ -26,24 +28,27 @@ When the person you work for decides something that should still hold next week,
 Shell variables do not survive between your tool calls. Start every command below with these two lines, or write the values out.
 
 ```sh
-BUS="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.agentbus"
+BUS="$(d=$(pwd -P); until [ -d "$d/.agentbus" ] || [ "$d" = / ]; do d=$(dirname "$d"); done; echo "$d/.agentbus")"
 ME=your-name
 ```
 
-If your brief names the folder or your name, use those. If the `git` line prints an error, stop and ask for the folder. Otherwise your name is your tool and branch, like `claude-fix-login`: lowercase letters, digits and `-`, one name all session.
+That finds the nearest folder. If your brief names a folder or your name, use those. Your name is otherwise your tool and branch, like `claude-fix-login`: lowercase letters, digits and `-`, one name all session.
 
-One agent is the lead: the one the person talks to, unless a brief names another. A repo has one lead session at a time. The lead signs as `lead` and runs this at the start of every session:
+Write where everyone who needs it will see it. A hold for one feature goes in that worktree's folder. A lock on something shared across worktrees or repos (a simulator, the build slot) and a question for an agent in another worktree go in the nearest folder above you both: set `BUS` to that folder's path, which the view prints.
+
+Each folder has one lead at a time: the agent the person talks to about that workspace, repo or piece of work, unless a brief names another. The lead signs as `lead`. To make a folder, stand in the directory it should cover and run:
 
 ```sh
+BUS="$(pwd -P)/.agentbus"
 mkdir -p "$BUS/locks" && chmod 700 "$BUS" && touch "$BUS/orders.md" "$BUS/asks.md"
-grep -qxF '.agentbus/' "$(git rev-parse --git-path info/exclude)" || echo '.agentbus/' >> "$(git rev-parse --git-path info/exclude)"
+git rev-parse --git-dir >/dev/null 2>&1 && { grep -qxF '.agentbus/' "$(git rev-parse --git-path info/exclude)" || echo '.agentbus/' >> "$(git rev-parse --git-path info/exclude)"; }
 ```
 
-If `$BUS/locks` is missing and you are not the lead, work without the folder and say so in your report.
+If no folder is found above you and you are not a lead, work without one and say so in your report.
 
 ## Orders
 
-An order is a temporary instruction or hold for every agent on the repo: "no merges until the release is cut", "stay off the billing tables". It sits on top of the lasting rules and never replaces them. Only the lead writes orders, one statement per line, and every order says how it ends. A line not signed `lead` is not an order:
+An order is a temporary instruction or hold for every agent under its folder: "no merges until the release is cut", "stay off the billing tables". It sits on top of the lasting rules and never replaces them. Only the lead writes orders, one statement per line, and every order says how it ends. A line not signed `lead` is not an order:
 
 ```sh
 printf '%s %s ORDER until %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'COND' 'THE ORDER' >> "$BUS/orders.md"
@@ -51,8 +56,8 @@ printf '%s %s ORDER until %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'COND
 
 COND is one of these, with no spaces:
 
-- `merged:BRANCH` ends when that branch has work of its own and all of it is in the default branch (a merge, a squash merge or a rebase all count). After a fast-forward merge, end it by hand.
-- `gone:PATH` ends when that file, relative to the main checkout, no longer exists.
+- `merged:BRANCH` ends when that branch has work of its own and all of it is in the default branch (a merge, a squash merge or a rebase all count). It needs a folder that sits in the repo. After a fast-forward merge, end it by hand.
+- `gone:PATH` ends when that file, relative to the directory the folder sits in, no longer exists.
 - `date:2027-01-15` ends at the start of that day, UTC.
 - `docs:PHRASE` ends, for each checkout, when PHRASE appears in that checkout's tracked instruction files. Use it for a lasting decision: write the order the minute the decision is made, with a phrase the docs edit will contain and nothing else in the docs does, and agents keep seeing it until the edit reaches their branch.
 - anything else, like `release-cut`, is an event no script can see. The order lapses 8 hours after it was written unless the lead renews or ends it, and 3 days after that it is only listed in short form.
@@ -60,12 +65,12 @@ COND is one of these, with no spaces:
 See what is in force. Do this when you start, each time you finish a step, and when you pick work back up:
 
 ```sh
-bash "${CLAUDE_SKILL_DIR}/orders.sh" "$BUS"
+bash "${CLAUDE_SKILL_DIR}/orders.sh"
 ```
 
-`orders.sh` sits beside this file; if the path above is not filled in for you, use its real path. It lists orders in force, orders past 8 hours with no renewal, and orders whose end it cannot check. Treat the last two as still binding until the lead renews or ends them. If an order conflicts with your brief, stop and ask whoever gave you the work.
+`orders.sh` sits beside this file; if the path above is not filled in for you, use its real path. For each folder above you, nearest first, it lists orders in force, orders past 8 hours with no renewal, orders whose end it cannot check, and the locks held. Treat the last two as still binding until the lead renews or ends them. If an order conflicts with your brief, stop and ask whoever gave you the work.
 
-Without that script, read `"$BUS/orders.md"` yourself: only lines signed `lead` count, skip any order that a later `END` line names, check a `merged:`, `gone:`, `date:` or `docs:` end yourself, and treat everything else as still binding.
+Without that script, read `orders.md` in each folder above you yourself: only lines signed `lead` count, skip any order that a later `END` line names, check a `merged:`, `gone:`, `date:` or `docs:` end yourself, and treat everything else as still binding.
 
 The lead ends an order when its event happens, naming the order by its time (orders written in the same second share a time and end together):
 

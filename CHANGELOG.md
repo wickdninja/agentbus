@@ -7,6 +7,7 @@ agentbus is now one skill file and no program.
 ### Changed
 
 - Lasting rules and decisions belong in the repo's tracked instruction files, one subject in one place, edited where they stand.
+- `.agentbus/` folders compose by directory: a folder covers the directory it sits in and everything under it, and a session sees every folder above where it works, nearest first. So a workspace, a repo's main checkout and a worktree can each have one.
 - `.agentbus/` holds only short-lived state: orders that each say how they end (`orders.md`), named locks (`locks/NAME`), and asks between agents (`asks.md`).
 - `skills/agentbus/orders.sh` prints the orders in force, the ones that lapsed without renewal, and the locks held. An order ends by itself when its branch is merged, its file is gone or its date passes; any other order lapses after 8 hours unless renewed.
 - The plugin ships the skill, that script and one session-start hook that prints its output.

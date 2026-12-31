@@ -1,6 +1,6 @@
 # Contributing
 
-The product is one file, [`skills/agentbus/SKILL.md`](skills/agentbus/SKILL.md). Keep it short enough to read in one pass (the test caps it at 140 lines).
+The product is one file, [`skills/agentbus/SKILL.md`](skills/agentbus/SKILL.md). Keep it short enough to read in one pass (the test caps it at 145 lines).
 
 ```bash
 bash tests/test_skill.sh
