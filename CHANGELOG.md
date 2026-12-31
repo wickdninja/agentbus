@@ -12,7 +12,7 @@ agentbus is now one skill file and no program.
 - `.agentbus/` holds only short-lived state: orders, one file each, that say how they end (`orders/`), named locks (`~/.agentbus/locks/NAME`), and asks between agents (`asks.md`).
 - Every regular file in a rung's `orders/` is an order and binds until the lead moves it to `ended/`. What it says after `until:` is words for people and agents: no script reads an end into it, and nothing lapses.
 - `skills/agentbus/orders.sh` prints every rung, highest first: each order's path, first line and `until:` text, under one of three headings by the age of its file (8 hours, 3 days), and the locks held. `--folders` lists the rungs, `--locks` prints the lock directory and `--asks NAME` prints the asks to and from one agent. `--check` fails while anything needs a lead. A rung, folder, order or asks file that cannot be read is named, never shown as empty, and orders past the limit (30 in full, 200 by path) are counted.
-- The script finds checkouts by reading their `.git` entries and runs no git. When an entry cannot be followed it says the ladder is incomplete.
+- The script finds checkouts by reading their `.git` entries and runs no git. When an entry cannot be followed it says the ladder is incomplete. For a worktree of a bare repo or of a separate git folder it uses the rungs at and above that folder and says so.
 - The plugin ships the skill, that script and one session-start hook that prints its output.
 
 ### Removed

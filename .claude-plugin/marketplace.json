@@ -3,11 +3,11 @@
   "owner": {
     "name": "Nate Ross"
   },
-  "description": "agentbus: rulings, locks and questions for the coding agents on one repo",
+  "description": "agentbus: orders, locks and questions for coding agents that share work",
   "plugins": [
     {
       "name": "agentbus",
-      "description": "A skill that teaches agents to share the owner's rulings, named locks and questions through plain files in the repo. No hooks, no program.",
+      "description": "A skill that teaches agents to share short-lived orders, named locks and questions through plain files, with one read-only script and one session-start hook that prints what is in force.",
       "source": "./"
     }
   ]
