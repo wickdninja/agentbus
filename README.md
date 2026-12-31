@@ -60,7 +60,7 @@ Orders in force (newest first):
 2026-12-31T11:40:55Z lead ORDER until release-cut: no merges to main in any repo
 repo rung: /Users/you/work/shop/.agentbus (covers /Users/you/work/shop and its worktrees)
 Orders in force (newest first):
-2026-12-31T11:58:41Z lead ORDER until merged:fix-login: do not touch the session table
+2026-12-31T11:58:41Z lead ORDER until gone:/Users/you/work/shop-fix-login: do not touch the session table
 
 $ bash skills/agentbus/orders.sh --asks claude-shop-fix-login
 workspace: 2026-12-31T12:03:31Z claude-shop-fix-login ASK to codex-shop-paywall: can I have the simulator when you finish?
