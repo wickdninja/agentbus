@@ -1,7 +1,7 @@
 {
   "name": "agentbus",
   "version": "0.6.0",
-  "description": "One skill that lets the coding agents on a repo share rulings, named locks and questions through plain files.",
+  "description": "One skill that lets coding agents share short-lived orders, named locks and questions through plain files, and a session-start hook that shows what is in force.",
   "author": {
     "name": "Nate Ross"
   },
