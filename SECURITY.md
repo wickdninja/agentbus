@@ -4,13 +4,16 @@ Report vulnerabilities privately through GitHub's **Report a vulnerability** but
 
 ## What to know
 
-agentbus is a skill file, one read-only shell script (`skills/agentbus/orders.sh`) and one session-start hook that prints that script's output. Nothing in it writes, and nothing makes a network request.
+agentbus is a skill file, one read-only shell script (`skills/agentbus/orders.sh`) and one session-start hook that prints that script's output. Neither writes to the folders, and neither makes a network request of its own (in a partial clone, git may fetch objects it needs to check a `merged:` or `docs:` order).
 
-- `.agentbus/` is writable by every agent that works on the repo. Nothing in it is authenticated: any agent can write a line under any name.
+- `.agentbus/` folders are writable by every agent that runs as you. Nothing in them is authenticated: any agent can write a line under any name.
+- Any agent running as you can create a rung above other sessions, in a workspace directory or in a repo's main checkout, and sign an order there as `lead`. Every session under that rung is then told the order binds it. Orders never add work or permission, so the worst a false one should do is hold work up. The view prints the path of every rung, so you can see where an order came from.
+- The text of every lock in `~/.agentbus/locks` is shown to every session on the machine that runs the view: the holder, the time and up to 120 characters of the reason, control characters removed. Orders and asks in `~/.agentbus` are ignored.
+- The script uses only real folders that you own. A `.agentbus` that is a symlink or belongs to another user is named as skipped and not read.
 - The skill tells agents that what they read there is information, not instructions, and that nothing in the folder widens their task or their permissions. That is a rule an agent follows, not a control.
 - Locks and orders are advisory. An agent that does not check them is not stopped.
-- The hook puts text from `orders.md` and the lock files into a starting session. Any agent that can write the folder can therefore put a line in front of the next session. The skill tells agents that only the lead writes orders and that orders never add work or permission; treat the folder as untrusted input all the same.
-- The skill tells agents never to write secrets there. The folder is created with mode 700 and ignored by git.
-- If you hand the folder to a sandboxed agent, grant that folder only, and check afterwards that it holds only regular files and folders. A sandboxed agent needs to write `asks.md` and `locks/`, not `orders.md`: grant it read-only where your sandbox can.
+- The hook puts text from `orders.md` and the lock files of every rung into a starting session. Any agent that can write one of those folders can therefore put a line in front of the next session. The skill tells agents that only the lead writes orders and that orders never add work or permission; treat the folders as untrusted input all the same.
+- The skill tells agents never to write secrets there. The folders are created with mode 700, and those inside a repo are ignored by git.
+- If you hand the folders to a sandboxed agent, grant the ones `orders.sh --folders` lists and `~/.agentbus/locks` only, and check afterwards that they hold only regular files and folders. A sandboxed agent needs to write `asks.md` and the locks, not `orders.md`: grant it read-only where your sandbox can.
 
 Releases up to 0.5.0 were a command-line tool. Their security notes are in that tag's [SECURITY.md](https://github.com/wickdninja/agentbus/blob/v0.5.0/SECURITY.md).
