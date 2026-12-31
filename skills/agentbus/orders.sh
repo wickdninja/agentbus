@@ -21,7 +21,7 @@
 # the ladder incomplete. If $PWD leads here through a symlink, the directories above it on that path are walked in the same way.
 # An order is any regular file in BUS/orders/. Printed: its path, its first line that is not blank, [more] if other text follows, and
 # the words after "until:". Only the first 64 KB are read. The file's modification time picks its heading, and nothing else.
-set -u +e +f +a +k +v +x +o posix +o pipefail   # an exported SHELLOPTS, BASHOPTS or POSIXLY_CORRECT changes nothing here
+set -u +e +f +a +k +v +x +o posix +o pipefail   # exported shell options change nothing here, except noexec and onecmd, which stop any script
 unset CDPATH POSIXLY_CORRECT; shopt -u failglob nocasematch nocaseglob xpg_echo; shopt -s nullglob dotglob
 export LC_ALL=C   # bytes, not characters: one invalid UTF-8 byte in a file makes the macOS awk give up on all of it
 usage() { echo "usage: orders.sh [--check] [BUS] | --folders | --asks ME | --locks" >&2; exit 2; }
