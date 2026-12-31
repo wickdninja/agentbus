@@ -39,7 +39,7 @@ The whole protocol is one [skill file](skills/agentbus/SKILL.md). Agents write t
 
 **Any other agent**
 
-Paste [`skills/agentbus/SKILL.md`](skills/agentbus/SKILL.md) into the repo's `AGENTS.md`, or put its path in the agent's brief.
+Put the path of [`skills/agentbus/SKILL.md`](skills/agentbus/SKILL.md) in the agent's brief, and tell it that `orders.sh` sits beside it. The text pasted alone does not carry the script (`A` becomes `/orders.sh`): give its real path. An agent that cannot run the script needs the short brief under "Without the script" in the skill, with its name, its lead, the folders and the lock directory filled in.
 
 Then give each agent a name in its brief. The agent you talk to is the lead: it creates the folders and writes down your rulings.
 
