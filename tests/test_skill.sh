@@ -82,14 +82,16 @@ check "a take with no locks folder fails, and not with File exists" '! as "$T/re
 mv "$BUS/locks.away" "$BUS/locks"
 as "$T/wt" bob "$B_FREE" "$L"
 
-round=0; one_winner=1
+round=0; one_winner=1; counts=""
 while [ $round -lt 25 ]; do
   round=$((round + 1)); rm -f "$T"/won.*
   for i in 1 2 3 4 5 6 7 8; do ( as "$T/wt" "racer$i" "$B_TAKE" "s/NAME/race/g" 2>/dev/null && : > "$T/won.$i" ) & done; wait
-  [ "$(find "$T" -maxdepth 1 -name 'won.*' | wc -l | tr -d ' ')" = 1 ] || one_winner=0
+  n=$(find "$T" -maxdepth 1 -name 'won.*' | wc -l | tr -d ' '); counts="$counts $n"
+  [ "$n" = 1 ] || one_winner=0
   rm -rf "$BUS/locks/race"
 done
 check "8 agents racing for one lock, 25 rounds: exactly one winner each time" '[ $one_winner = 1 ]'
+[ $one_winner = 1 ] || { echo "     winners per round:$counts"; mkdir --version 2>&1 | head -1; }
 
 # ---- asks -------------------------------------------------------------------------------------------------------
 as "$T/wt" bob "$B_ASK" "s/'THEIR-NAME'/'alice'/" "s/'THE QUESTION'/'may I rebase lane on main?'/"
