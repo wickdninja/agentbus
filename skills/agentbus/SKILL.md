@@ -22,7 +22,7 @@ BUS="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.agen
 ME=your-name
 ```
 
-If your brief names the folder or your name, use those. Otherwise your name is your tool and branch, like `claude-fix-login`. Use only lowercase letters, digits and `-`, and keep one name all session.
+If your brief names the folder or your name, use those. If the `git` line prints an error, stop and ask for the folder: you are not in a checkout of the repo. Otherwise your name is your tool and branch, like `claude-fix-login`. Use only lowercase letters, digits and `-`, and keep one name all session.
 
 One agent is the lead: the one the person talks to, unless a brief names another. The lead signs as `lead`, puts the rulings that matter in each brief it writes, and runs this at the start of every session:
 
@@ -67,10 +67,10 @@ cat "$BUS/locks/NAME"
 
 If that prints a holder, wait or ask them. If it prints an error instead, you have no lock and something is wrong: do not use the thing, and report the error.
 
-Release your own lock as soon as you are done, and before you stop:
+Release your lock as soon as you are done, and before you stop. This removes it only if it is still yours:
 
 ```sh
-rm "$BUS/locks/NAME"
+grep -q " $ME: " "$BUS/locks/NAME" && rm "$BUS/locks/NAME"
 ```
 
 Never remove another agent's lock, however old it looks. You cannot tell a dead agent from a slow one. Tell whoever gave you the work and let them decide.
@@ -105,7 +105,7 @@ Also post to `all` when you find a mistake of your own that others may have buil
 
 ## Waiting
 
-For a lock or an answer, do other work and look again, or `sleep 60` between looks. After about ten minutes with nothing, state what you assumed, carry on or stop, and say so in your report. Do not end your turn on an ask you still need answered without saying so.
+For a lock or an answer, do other work and look again, or `sleep 60` between looks. After about ten minutes with no answer, state what you assumed, carry on or stop, and say so in your report. Never use a locked thing without its lock, however long you have waited. Do not end your turn on an ask you still need answered without saying so.
 
 ## Rules
 
