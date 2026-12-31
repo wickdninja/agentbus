@@ -29,7 +29,7 @@ A="${CLAUDE_SKILL_DIR}/orders.sh"
 ME=tool-repo-branch
 ```
 
-`orders.sh` sits beside this file; if the path is not filled in for you, use its real path. If your brief gives you a name, use it. Otherwise it is your tool, repo and branch, like `claude-shop-fix-login`: lowercase letters, digits, `.` and `-`, one name all session.
+`orders.sh` sits beside this file; if the path is not filled in for you, use its real path. If you cannot run it at all, go to "Without the script" below. If your brief gives you a name, use it. Otherwise it is your tool, repo and branch, like `claude-shop-fix-login`: lowercase letters, digits, `.` and `-`, one name all session.
 
 See what is in force when you start, each time you finish a step, and when you pick work back up:
 
@@ -46,45 +46,51 @@ An order is a temporary instruction or hold: "no merges until the release is cut
 - A lower rung may add to a higher one or tighten it, never loosen it. If two orders conflict, follow the higher one and ask.
 - Orders past 8 hours with no renewal, and orders whose end cannot be checked, are still binding until the lead renews or ends them.
 - A rung marked `not checked (time limit)` may hold orders too: read its `orders.md` yourself, as under "Without the script".
-- An order on a rung nobody told you about still limits you. Say in your report that you saw it. If it conflicts with your brief, stop that part and ask whoever briefed you.
+- An order on a rung nobody told you about still limits you. Say in your report that you saw it. If it conflicts with your brief, stop that part, say so in your report, and ask the lead with an ask to `lead`.
 
 ## Locks
 
 Take a lock before you use a thing only one agent can use at a time: a simulator, the build slot, a test database, a port. The shell creates the file only if it does not exist yet (`set -C`), so only one agent can win:
 
 ```sh
-L="$HOME/.agentbus/locks"; ( umask 077; mkdir -p "$L" )
-( set -C; printf '%s %s: %s, %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'WHY, ABOUT HOW LONG' "$PWD" > "$L/NAME" ) && echo GOT-IT || cat "$L/NAME"
+N='NAME'; D="$HOME/.agentbus"; L="$D/locks"
+if [ -L "$D" ] || [ -L "$L" ] || ! printf '%s\n' "$N" | LC_ALL=C grep -qxE '[a-z0-9][a-z0-9.-]*'; then
+  echo "NOT TAKEN: a bad lock name, or $L is reached through a symlink"
+else
+  ( umask 077; mkdir -p "$L" )
+  ( set -C; printf '%s %s: %s, %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'WHY, ABOUT HOW LONG' "$PWD" > "$L/$N" ) && echo GOT-IT || cat "$L/$N"
+fi
 ```
 
-Go on only if it printed `GOT-IT`. If it printed a holder, wait or ask them. If it printed only errors or nothing, you have no lock and something is wrong: do not use the thing, and report it.
+Go on only if it printed `GOT-IT`. If it printed a holder, wait or ask them. If it printed `NOT TAKEN`, only errors, or nothing, you have no lock and something is wrong: do not use the thing, and report it.
 
-NAME is lowercase letters, digits, `.` and `-`. A thing the whole machine shares has a plain name with its device or slot, like `sim-iphone-17` or `build-1`. A thing that belongs to one repo is `REPO.THING`, like `shop.test-db`, where REPO is the main checkout's directory name in lowercase, never the worktree's.
+NAME is lowercase letters, digits, `.` and `-`, and starts with a letter or digit. A thing the whole machine shares has a plain name with its device or slot, like `sim-iphone-17` or `build-1`. A thing that belongs to one repo is `REPO.THING`, like `shop.test-db`, where REPO is the main checkout's directory name in lowercase, never the worktree's.
 
 Release your lock as soon as you are done. This removes it only if it is still yours:
 
 ```sh
-L="$HOME/.agentbus/locks"; grep -q "^[^ ]* $ME: " "$L/NAME" && rm "$L/NAME"
+N='NAME'; L="$HOME/.agentbus/locks"
+LC_ALL=C awk -v me="$ME:" 'NR == 1 && $2 == me { mine = 1 } END { exit !mine }' "$L/$N" && rm "$L/$N"
 ```
 
 Never remove another agent's lock, however old it looks: you cannot tell a dead agent from a slow one. Only the person you work for clears it, or an agent that person tells to.
 
 ## Asks
 
-Ask one agent by name, or `all`. If you do not know the name, ask `all` and name the branch. Answers, go-aheads and handoffs use the same line with `ANSWER`:
+Ask one agent by name, the lead as `lead`, or everyone as `all`. If you do not know the name, ask `all` and name the branch. In an ask to `lead`, name your repo, since each rung has its own lead. Answers, go-aheads and handoffs use the same line with `ANSWER`. `--folders` prints the lowest rung first, so its last line, leaving out the machine's, is the top rung that asks go to:
 
 ```sh
 BUS="$(bash "$A" --folders | grep -v '^machine' | grep -v '^skipped' | tail -n 1 | cut -f2)"
 [ -n "$BUS" ] && printf '%s %s ASK to %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'THEIR-NAME' 'THE QUESTION' >> "$BUS/asks.md"
 ```
 
-If that fails, no rung takes asks: say in your report that asks are unavailable. Read what is addressed to you and what you sent when you start, each time you finish a step, and before you stop:
+If that fails and prints nothing, no rung takes asks: say in your report that asks are unavailable. If it prints an error, the ask was not sent: report the error. Read what is addressed to you and what you sent when you start, each time you finish a step, and before you stop:
 
 ```sh
 bash "$A" --asks "$ME"
 ```
 
-Post to `all` when you find a mistake of your own that others may have built on. While you wait, do other work and look again. After about ten minutes with no answer to an ask, state what you assumed, carry on or stop, and say so in your report. For an order or a lock, never carry on: an order you are unsure of still binds, and a locked thing is never used without its lock, however long you have waited.
+Something everyone should know that needs no reply, like a mistake of your own that others may have built on, is an `ANSWER to all`. An ask to `all` that is plainly meant for someone else needs no answer from you. While you wait, do other work and look again. After about ten minutes with no answer to an ask, state what you assumed, carry on or stop, and say so in your report. For an order or a lock, never carry on: an order you are unsure of still binds, and a locked thing is never used without its lock, however long you have waited.
 
 ## Before you stop
 
@@ -92,7 +98,7 @@ Answer what is addressed to you, release your locks, and report the orders you s
 
 ## Lead only
 
-Each rung has one lead at a time: the agent the person talks to about that workspace, repo or worktree, unless a brief names another. Only the lead writes orders, signed `lead`. For asks and locks the lead uses its own name. Stand in the directory that covers exactly what the order limits: the main checkout for one repo's agents, the workspace directory for all of them, the worktree for that worktree alone. Start each command in this section with:
+Each rung has one lead at a time: the agent the person talks to about that workspace, repo or worktree, unless a brief names another. Only the lead writes orders, signed `lead`. For asks and locks the lead uses its own name, like `claude-shop-lead`, never plain `lead`. Agents write to it as `lead`, so it reads its asks twice, with `bash "$A" --asks lead` and under its own name. Stand in the directory that covers exactly what the order limits: the main checkout for one repo's agents, the workspace directory for all of them, the worktree for that worktree alone. A hold on one branch goes on the repo rung and names the branch in its text. Start each command in this section with:
 
 ```sh
 BUS="$(pwd -P)/.agentbus"                   # the rung you are standing on
@@ -105,7 +111,7 @@ mkdir -p "$BUS" && chmod 700 "$BUS" && touch "$BUS/orders.md" "$BUS/asks.md"
 git rev-parse --git-dir >/dev/null 2>&1 && { grep -qxF '.agentbus/' "$(git rev-parse --git-path info/exclude)" || echo '.agentbus/' >> "$(git rev-parse --git-path info/exclude)"; }
 ```
 
-Write an order, one statement per line. Every order says how it ends:
+Write an order, one statement per line. Every order says how it ends. Wait a second between two orders: orders written in the same second share a time and end together.
 
 ```sh
 printf '%s lead ORDER until %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'COND' 'THE ORDER' >> "$BUS/orders.md"
@@ -115,11 +121,11 @@ COND is one of these, with no spaces:
 
 - `merged:BRANCH` ends when that branch has work of its own and all of it is in the default branch (a merge, a squash merge or a rebase all count). After a fast-forward merge, end it by hand. Repo or worktree rung only.
 - `docs:PHRASE` ends, for each checkout, when PHRASE appears in that checkout's tracked instruction files. Repo or worktree rung only.
-- `gone:PATH` ends when that file no longer exists. A relative PATH starts at the directory the rung sits in.
-- `date:2027-01-15` ends at the start of that day, UTC.
+- `gone:PATH` ends when that file no longer exists. A relative PATH starts at the directory the rung sits in, and `~` is not expanded.
+- `date:2027-01-15` ends at the start of that day, UTC. For a time of day, also UTC, write `date:2027-01-11T05:00:00Z`.
 - anything else, like `release-cut`, is an event no script can see. The order lapses 8 hours after it was written unless the lead renews or ends it, and 3 days after that it is only listed in short form.
 
-End an order when its event happens, or renew it for another 8 hours. Do it on the rung that holds the order, and name the order by its time (orders written in the same second share a time and end together):
+End an order when its event happens, or renew it for another 8 hours. Do it on the rung that holds the order, and name the order by its time:
 
 ```sh
 printf '%s lead END %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 'ORDER-TIME' 'WHY' >> "$BUS/orders.md"
@@ -135,7 +141,7 @@ To change an order, end it and write a new one. After writing any line, run the 
 
 ## Without the script
 
-An agent that cannot run the script needs a brief that gives its name, who its lead is, and the output of `bash "$A" --folders`, and that says its sandbox can write those folders and `$HOME/.agentbus/locks`. It then reads `orders.md` in each listed folder except the machine's and skipped ones: only lines signed `lead` count, skip any order that a later `END` line names, check a `merged:`, `gone:`, `date:` or `docs:` end yourself, and treat everything else as still binding. It writes asks to the last folder listed that is not the machine's or skipped, and reads them in each folder with `BUS` set to it:
+An agent that cannot run the script needs a brief that gives its name, who its lead is, and the output of `bash "$A" --folders`, and that says its sandbox can write those folders and `$HOME/.agentbus/locks`. It then reads `orders.md` in each listed folder except the machine's and skipped ones: only lines signed `lead` count, skip any order that a later `END` line names, check a `merged:`, `gone:`, `date:` or `docs:` end yourself, and treat everything else as still binding. It knows only the folders in its brief, so when a rung is added its lead must give it the new list. It writes asks to the last folder listed that is not the machine's or skipped, and reads them in each folder with `BUS` set to it:
 
 ```sh
 grep -nE "^[^ ]+ ([^ ]+ (ASK|ANSWER) to ($ME|all)|$ME (ASK|ANSWER) to [^ ]+): " "$BUS/asks.md" | tail -n 40
