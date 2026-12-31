@@ -59,7 +59,7 @@ COND is one of these, with no spaces:
 See what is in force. Do this when you start, each time you finish a step, and when you pick work back up:
 
 ```sh
-sh "${CLAUDE_SKILL_DIR:-skills/agentbus}/orders.sh" "$BUS"
+bash "${CLAUDE_SKILL_DIR:-skills/agentbus}/orders.sh" "$BUS"
 ```
 
 Without that script, read `"$BUS/orders.md"` yourself: skip any order that a later `END` line names, and treat an order older than 8 hours with no `RENEW` as lapsed. A lapsed order may or may not still hold: ask the lead before relying on it either way. If an order conflicts with your brief, stop and ask whoever gave you the work.

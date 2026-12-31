@@ -48,7 +48,7 @@ Then give each agent a name in its brief. The agent you talk to is the lead: it 
 ## What it looks like
 
 ```console
-$ sh skills/agentbus/orders.sh
+$ bash skills/agentbus/orders.sh
 Orders in force in this repo (from /repo/.agentbus/orders.md):
 2026-12-31T09:14:02Z lead ORDER until merged:billing-v2: stay off the billing tables
 2026-12-31T11:40:55Z lead ORDER until release-cut: no merges to main
