@@ -20,7 +20,7 @@ jobs:
           enable-cache: false
           version: "0.13.0"
       - name: shellcheck
-        run: uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tests/test_skill.sh
+        run: uvx --from shellcheck-py==0.11.0.1 shellcheck -S warning tests/test_skill.sh skills/agentbus/orders.sh hooks/session-start.sh
       - name: zizmor
         run: uvx zizmor@1.30.1 --offline --min-severity medium .github/workflows
 
