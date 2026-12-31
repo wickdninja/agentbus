@@ -17,19 +17,22 @@
 #   TIME lead ORDER until COND: TEXT
 #   TIME lead END ORDER-TIME: WHY          TIME lead RENEW ORDER-TIME
 # COND a script can see:
-#   merged:REF   (only on a rung inside a checkout; a local REF is judged, or origin/REF when the local one is missing or
-#                merely behind it) ends when REF has work of its own and all of
+#   merged:REF   (only on a rung inside a checkout; the branch REF is judged, or origin/REF when the local one is missing
+#                or merely behind it, or any other ref of that name when there is no such branch) ends when REF has work of its own and all of
 #                it is in that repo's default branch: reached through
 #                a merge commit, or merging it again would change nothing (a squash or rebase merge). A branch with no
 #                work of its own keeps the order. After a fast-forward merge, or if the default branch later rewrites
-#                the same lines, the lead ends the order by hand.
-#   gone:PATH    ends when PATH no longer exists; a relative PATH starts at the directory the folder sits in; ~ is not expanded
+#                the same lines, the lead ends the order by hand. The same when origin's branch was rebased or amended and then merged
+#                while the local copy is stale: the local copy is judged and the order stays in force, the safe direction.
+#   gone:PATH    ends when PATH no longer exists; a relative PATH starts at the directory the folder sits in; a PATH with ~, $, a
+#                backtick or a quote in it cannot be checked, since nothing expands it
 #   date:YYYY-MM-DD or date:YYYY-MM-DDTHH:MM:SSZ   ends at that UTC time
 #   docs:PHRASE  (only on a rung inside a checkout) ends, for the checkout you run this in, when PHRASE (no spaces) appears in its
 #                tracked instruction files (CLAUDE.md, AGENTS.md, .claude/rules). It carries a lasting decision until the docs edit reaches you.
 # Any other COND is an event no script can see: the order lapses HOURS (8) after it was written or last renewed, is listed
 # as lapsed (still binding) for 3 more days, and after that gets one short line among at most 10 old ones.
 # Two orders written in the same second share a time, so an END or RENEW for that time applies to both.
+# An order is cut at 500 bytes, the short line of an old one at 160 bytes, never in the middle of a character.
 # At most MAX (30) orders are shown per rung; the rest are counted. One deadline covers the whole run (10 seconds, or
 # $AGENTBUS_BUDGET): a git call still running then is killed and its order is listed as one that cannot be checked. If the
 # rungs themselves cannot be found in that time, the run says so and shows none.
@@ -50,17 +53,27 @@ case "${1:-}" in -*) usage ;; esac
 plain() { case "$1" in ""|*[!a-z0-9.-]*) return 1 ;; esac; }   # the only characters allowed in agent and lock names
 [ $MODE != asks ] || plain "$ME" || { echo "orders.sh --asks: a name is lowercase letters, digits, . and -" >&2; exit 2; }
 HOURS=${AGENTBUS_ORDER_HOURS:-8}; LEAD=${AGENTBUS_LEAD:-lead}; MAX=30; SCAN=400; TAB=$'\t'; NL=$'\n'
-START=$(date +%s); SECONDS=0
+# awk: the first n bytes of s, less the last character if the cut went through it
+CLIP='function clip(s, n,  c) { if (length(s) <= n) return s; c = substr(s, 1, n); if (substr(s, n + 1, 1) ~ /[\200-\277]/) sub(/[\300-\377]?[\200-\277]*$/, "", c); return c }'
+START=0; while [ "$START" != "$(date +%s)" ]; do START=$(date +%s); SECONDS=0; done   # both in the same second, so START + SECONDS is the time
 case "${AGENTBUS_BUDGET:-}" in ""|*[!0-9]*) DEADLINE=$((START + 10)) ;; *) DEADLINE=$((START + 10#$AGENTBUS_BUDGET)) ;; esac
 [ -z "${AGENTBUS_NESTED:-}" ] || DEADLINE=${AGENTBUS_DEADLINE:-$DEADLINE}   # one rung of a view: the view's deadline, an epoch time
 late() { [ $((START + SECONDS)) -ge "$DEADLINE" ]; }
 phys() { ( cd "$1" && env pwd -P ) 2>/dev/null; }   # the program, not the builtin: it also settles upper and lower case on macOS
-timed() {  # timed CMD... -> CMD's status with its output in OUT, or 124 if it was still running at the deadline and was killed
+wanted() { [ -z "${AGENTBUS_NESTED:-}" ] || kill -0 "$AGENTBUS_NESTED" 2>/dev/null; }   # false once the view that started this rung is gone
+timed() {  # timed CMD... -> CMD's status with its output in OUT, or 124 if the deadline came first and it was killed (or never started)
   local line left pid="" rc=124; OUT=""
+  left=$((DEADLINE - START - SECONDS)); [ $left -gt 0 ] || return 124
+  wanted || exit 1
+  # set -m gives CMD and its timer a process group each, so a kill takes their children too. The timer kills CMD at the
+  # deadline, and within about a second of this script, or the view that started it, being killed.
   while left=$((DEADLINE - START - SECONDS)); [ $left -gt 0 ] && IFS= read -r -t $left line; do   # bash 3.2 reads -t 0 as no limit
     case "$line" in pid=*) pid=${line#pid=} ;; rc=*) rc=${line#rc=}; pid=""; break ;; *) OUT="$OUT${OUT:+$NL}$line" ;; esac
-  done < <(exec 2>/dev/null; set -m; "$@" </dev/null & echo "pid=$!"; wait $!; echo "rc=$?")   # set -m: its own process group, so its children die with it
+  done < <(exec 2>/dev/null; set -m; "$@" </dev/null & pid=$!; echo "pid=$pid"
+    ( while [ $left -gt 0 ] && kill -0 $$ && wanted; do sleep 1; left=$((left - 1)); done; kill -KILL -- "-$pid" ) </dev/null >/dev/null & timer=$!
+    wait $pid; rc=$?; kill -KILL -- "-$timer"; echo "rc=$rc")
   [ -z "$pid" ] || kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null
+  [ "$rc" != 137 ] || rc=124   # the timer got there first
   return "$rc"
 }
 unreadable() { [ ! -r "${1%/*}" ] || [ ! -x "${1%/*}" ] || { { [ -e "$1" ] || [ -L "$1" ]; } && ! { [ -f "$1" ] && [ -r "$1" ]; }; }; }   # it, or its folder, is there and cannot be read
@@ -143,7 +156,7 @@ if [ -z "${1:-}" ]; then
     [ "$reach" = repo ] && [ $LINKED = 1 ] && covers="$dir and its worktrees"
     echo "$reach rung: $bus (covers $covers)"
     if late; then echo "not checked (time limit)"; rc=1; continue; fi
-    AGENTBUS_NESTED=1 AGENTBUS_DEADLINE=$DEADLINE "$BASH" "$0" $flag "$bus" </dev/null
+    AGENTBUS_NESTED=$$ AGENTBUS_DEADLINE=$DEADLINE "$BASH" "$0" $flag "$bus" </dev/null
     case $? in 0) ;; 10) rc=1 ;; *) rc=1; echo "this rung could not be read: orders may be in force that are not shown here" ;; esac
   done < <(printf '%s' "$HIGHEST_FIRST")
   [ -z "$skipped" ] || echo "skipped (not a real folder of yours, or a path this cannot print), never read or written:$skipped"
@@ -166,8 +179,8 @@ fi
 # The default branch of the repo this folder sits in, if it sits in one: origin's, else main, else master. Never the
 # checked-out branch: in a worktree that is the feature branch.
 if [ $INREPO = 1 ]; then
-  timed git -C "$TOP" symbolic-ref -q --short refs/remotes/origin/HEAD && DEF=$OUT
-  for b in main master; do [ -n "$DEF" ] || { sha_of "$b^{commit}" && DEF=$b; }; done
+  timed git -C "$TOP" symbolic-ref -q refs/remotes/origin/HEAD && DEF=$OUT
+  for b in main master; do [ -n "$DEF" ] || { sha_of "refs/heads/$b^{commit}" && DEF=refs/heads/$b; }; done
   [ -n "$DEF" ] && { sha_of "$DEF^{commit}" && DEFSHA=$OUT; sha_of "$DEF^{tree}" && DEFTREE=$OUT; }
 fi
 needs=0; force=""; lapsed=""; unsure=""; notes=""; old_lapsed=""; n_old=0; shown=0; unchecked=0
@@ -190,9 +203,10 @@ in_default() {  # in_default SHA -> 0 its work is all in the default branch, 1 n
 }
 merged() {  # merged REF -> 0 merged, 1 not yet, 2 cannot tell, 3 out of time
   local here="" there=""
-  [ "$1" = "$DEF" ] || [ "origin/$1" = "$DEF" ] && return 2          # "until the default branch is merged into itself" says nothing
-  sha_of "$1^{commit}"; case $? in 0) here=$OUT ;; 124) return 3 ;; esac
-  sha_of "origin/$1^{commit}"; case $? in 0) there=$OUT ;; 124) return 3 ;; esac
+  case "$DEF" in "refs/heads/$1"|"refs/remotes/origin/$1"|"refs/remotes/$1") return 2 ;; esac          # "until the default branch is merged into itself" says nothing
+  sha_of "refs/heads/$1^{commit}"; case $? in 0) here=$OUT ;; 124) return 3 ;; esac
+  sha_of "refs/remotes/origin/$1^{commit}"; case $? in 0) there=$OUT ;; 124) return 3 ;; esac
+  [ -n "$here$there" ] || { sha_of "$1^{commit}"; case $? in 0) here=$OUT ;; 124) return 3 ;; esac; }   # a bare name last: git would take a tag before a branch
   if [ -n "$here" ] && [ -n "$there" ]; then   # a local branch merely behind origin's is stale; one with commits of its own is the live one
     timed git -C "$TOP" merge-base --is-ancestor "$here" "$there"; case $? in 0) here=$there ;; 124) return 3 ;; esac
   fi
@@ -206,7 +220,7 @@ if [ $MACHINE = 1 ]; then
   [ -s "$BUS/asks.md" ] && notes="${notes}asks.md here is ignored: asks go on the highest rung below this one. "
 elif [ -f "$BUS/orders.md" ] && [ -r "$BUS/orders.md" ]; then
   # newest first, one line per open order by the lead: ORDER-TIME <tab> last-renewed <tab> COND <tab> the order line (300 chars)
-  parsed=$(awk -v lead="$LEAD" -v max="$SCAN" -v now="$NOW" '
+  parsed=$(awk -v lead="$LEAD" -v max="$SCAN" -v now="$NOW" "$CLIP"'
     { sub(/\r$/, ""); gsub(/[[:cntrl:]]/, " "); gsub(/\302[\200-\237]/, " ") }
     NF == 0 { next }
     $3 == "END" || $3 == "RENEW" || ($3 == "ORDER" && $4 == "until") {
@@ -216,7 +230,7 @@ elif [ -f "$BUS/orders.md" ] && [ -r "$BUS/orders.md" ]; then
       if ($3 == "END") done[t] = 1
       else if ($3 == "RENEW") last[t] = $1
       else { c = $5; sub(/:$/, "", c); if (c == "") { junk++; next }
-             k++; when[k] = $1; cond[k] = c; line[k] = (length($0) > 500 ? substr($0, 1, 500) " [cut at 500 characters]" : $0) }
+             k++; when[k] = $1; cond[k] = c; line[k] = (length($0) > 500 ? clip($0, 500) " [cut at 500 bytes]" : $0) }
       next }
     { junk++ }
     END { n = 0
@@ -242,7 +256,7 @@ elif [ -f "$BUS/orders.md" ] && [ -r "$BUS/orders.md" ]; then
     case "$cond" in
       merged:?*) merged "${cond#merged:}"
         case $? in 0) ;; 1) force="$force$line"$'\n'; shown=$((shown + 1)) ;; 3) unsure="$unsure$line   (cannot check merged: time limit)"$'\n'; shown=$((shown + 1)) ;; *) unsure="$unsure$line   (cannot check ${cond#merged:})"$'\n'; shown=$((shown + 1)) ;; esac ;;
-      gone:\~*) unsure="$unsure$line   (cannot check gone: ~ is not expanded, write the full path)"$'\n'; shown=$((shown + 1)) ;;
+      gone:\~*|gone:*[\$\`\'\"]*) unsure="$unsure$line   (cannot check gone: ~ is not expanded, nor is \$, a backtick or a quote; write the full path)"$'\n'; shown=$((shown + 1)) ;;
       gone:?*) case "$cond" in gone:/*) f=${cond#gone:} ;; *) f="$TOP/${cond#gone:}" ;; esac
         [ -e "$f" ] && { force="$force$line"$'\n'; shown=$((shown + 1)); } ;;
       docs:?*) timed git grep -qF -- "${cond#docs:}" HEAD -- ':/CLAUDE.md' ':/AGENTS.md' ':/.claude/rules' ':/**/CLAUDE.md' ':/**/AGENTS.md'
@@ -257,7 +271,7 @@ elif [ -f "$BUS/orders.md" ] && [ -r "$BUS/orders.md" ]; then
       merged:|gone:|docs:) unsure="$unsure$line   (nothing after ${cond})"$'\n'; shown=$((shown + 1)) ;;
       *) if [ "$last" \> "$CUT" ]; then force="$force$line"$'\n'; shown=$((shown + 1))
          elif [ "$last" \> "$GONE" ]; then lapsed="$lapsed$line"$'\n'; shown=$((shown + 1))
-         else n_old=$((n_old + 1)); [ "$n_old" -le 10 ] && old_lapsed="$old_lapsed$(printf '%s' "$line" | cut -c1-160)"$'\n'; fi ;;   # in our own data these were dead 5 times in 6, so they get one short line each
+         else n_old=$((n_old + 1)); [ "$n_old" -le 10 ] && old_lapsed="$old_lapsed$(printf '%s\n' "$line" | awk "$CLIP"'{ print clip($0, 160) }')"$'\n'; fi ;;   # in our own data these were dead 5 times in 6, so they get one short line each
     esac
   done < <(printf '%s\n' "$parsed")   # not a here-document: that needs a temp file, which a read-only sandbox refuses
 elif unreadable "$BUS/orders.md"; then needs=1; notes="${notes}orders.md cannot be read: orders may be in force that are not shown here. "
@@ -290,7 +304,7 @@ if [ -n "$lapsed" ]; then needs=1
 if [ -n "$unsure" ]; then needs=1
   echo "Orders whose end cannot be checked. Treat each as still binding; the lead ends or rewrites it:"; printf '%s' "$unsure"; fi
 if [ -n "$old_lapsed" ]; then needs=1
-  echo "Orders that lapsed more than 3 days ago and were never ended ($n_old; first 160 characters of up to 10). Most such orders are over, but ask the lead before doing what one forbids:"; printf '%s' "$old_lapsed"; fi
+  echo "Orders that lapsed more than 3 days ago and were never ended ($n_old; first 160 bytes of up to 10). Most such orders are over, but ask the lead before doing what one forbids:"; printf '%s' "$old_lapsed"; fi
 if [ -n "$locks" ]; then echo "Locks held:"; printf '%s' "$locks"; fi
 if [ -n "$old" ]; then needs=1; echo "Locks older than a day or with no readable time (only the person you work for clears them):$old"; fi
 [ "$unchecked" != 0 ] && { needs=1; notes="$notes$unchecked older open orders were not checked (limit of $MAX shown); the lead ends old orders. "; }
