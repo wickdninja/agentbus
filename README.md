@@ -22,7 +22,7 @@ Give each agent its own git worktree and most collisions go away. Three things s
 - **Locks.** Who has the simulator, the build slot or the test database right now.
 - **Asks.** A question from one agent to another, and its answer.
 
-agentbus is one [skill file](skills/agentbus/SKILL.md) that teaches an agent to keep those in `.agentbus/`, a folder in the repo's main checkout that every worktree shares. Agents read it with `cat` and `grep` and write it with `>>` and `mkdir`.
+agentbus is one [skill file](skills/agentbus/SKILL.md) that teaches an agent to keep those in `.agentbus/`, a folder in the repo's main checkout that every worktree shares. Agents read it with `cat` and `grep` and write it with `>` and `>>`.
 
 <br>
 
@@ -51,7 +51,7 @@ $ cat .agentbus/rulings.md
 2026-12-31T11:40:55Z lead RULING: merges go through the lead, one at a time
 
 $ grep -r '' .agentbus/locks
-.agentbus/locks/sim-iphone-17/owner:2026-12-31T12:02:10Z codex-fix-login: UI tests, about 10 min
+.agentbus/locks/sim-iphone-17:2026-12-31T12:02:10Z codex-fix-login: UI tests, about 10 min
 
 $ tail -n 2 .agentbus/asks.md
 2026-12-31T12:03:31Z claude-paywall ASK to codex-fix-login: can I have the simulator when you finish?

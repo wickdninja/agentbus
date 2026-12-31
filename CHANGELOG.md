@@ -6,7 +6,7 @@ agentbus is now one skill file and no program.
 
 ### Changed
 
-- The skill teaches three jobs through plain files in `.agentbus/`: the owner's rulings (`rulings.md`), named locks (`locks/NAME/`), and asks between agents (`asks.md`).
+- The skill teaches three jobs through plain files in `.agentbus/`: the owner's rulings (`rulings.md`), named locks (`locks/NAME`), and asks between agents (`asks.md`).
 - The plugin ships the skill only. It has no hooks.
 
 ### Removed

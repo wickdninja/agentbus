@@ -5,10 +5,10 @@ description: "Coordinate agents that share one repo through plain files: the own
 
 # agentbus
 
-Agents on one repo share a folder, `.agentbus/`, in the repo's main checkout. Every worktree of the repo uses the same one. Nothing is installed and nothing runs: you read with `cat` and `grep`, and write with `>>` and `mkdir`.
+Agents on one repo share a folder, `.agentbus/`, in the repo's main checkout. Every worktree of the repo uses the same one. Nothing is installed and nothing runs: you read with `cat` and `grep`, and write with `>` and `>>`.
 
 - `rulings.md` holds decisions from the person you all work for.
-- `locks/NAME/` says who is using a thing only one agent can use at a time: a simulator, the build slot, a test database, a port.
+- `locks/NAME` says who is using a thing only one agent can use at a time: a simulator, the build slot, a test database, a port.
 - `asks.md` holds questions and answers between agents.
 
 It does not track who edits which file. Give each agent its own git worktree for that.
@@ -51,26 +51,26 @@ printf '%s %s RULING: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'THE RULING' 
 
 ## Locks
 
-Take a lock before you use the thing. `mkdir` either makes the folder or fails, so only one agent can win. Never add `-p`. Run this as its own command and go on only if it succeeded:
+Take a lock before you use the thing. The shell creates the lock file only if it does not exist yet (`set -C`), so only one agent can win. Run this as its own command and go on only if it succeeded:
 
 ```sh
-mkdir "$BUS/locks/NAME" && printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'WHY, AND FOR ABOUT HOW LONG' > "$BUS/locks/NAME/owner"
+( set -C; printf '%s %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'WHY, AND FOR ABOUT HOW LONG' > "$BUS/locks/NAME" )
 ```
 
 NAME is lowercase letters, digits, `.` and `-`, like `sim-iphone-17` or `build`. Agree on names through rulings or asks.
 
-Only the error `File exists` means someone holds it. See who:
+If it failed, see who holds the lock:
 
 ```sh
-cat "$BUS/locks/NAME/owner"
+cat "$BUS/locks/NAME"
 ```
 
-Any other error means you have no lock and something is wrong: do not use the thing, and report the error.
+If that prints a holder, wait or ask them. If it prints an error instead, you have no lock and something is wrong: do not use the thing, and report the error.
 
 Release your own lock as soon as you are done, and before you stop:
 
 ```sh
-rm "$BUS/locks/NAME/owner" && rmdir "$BUS/locks/NAME"
+rm "$BUS/locks/NAME"
 ```
 
 Never remove another agent's lock, however old it looks. You cannot tell a dead agent from a slow one. Tell whoever gave you the work and let them decide.
