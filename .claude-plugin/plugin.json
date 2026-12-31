@@ -1,7 +1,7 @@
 {
   "name": "agentbus",
-  "version": "0.5.0",
-  "description": "A shared inbox for the coding agents in your workspace: messages, file claims and shared facts in one SQLite file.",
+  "version": "0.6.0",
+  "description": "One skill that lets the coding agents on a repo share rulings, named locks and questions through plain files.",
   "author": {
     "name": "Nate Ross"
   },
@@ -12,7 +12,7 @@
     "agents",
     "coordination",
     "multi-agent",
-    "handoff",
-    "claims"
+    "locks",
+    "skill"
   ]
 }

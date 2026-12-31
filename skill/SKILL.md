@@ -1,1 +1,0 @@
-../skills/agentbus/SKILL.md
