@@ -255,6 +255,9 @@ git init -q -b main "$X/cx" && G -C "$X/cx" commit -q --allow-empty -m init; git
 cp "$X/out/cxw/.git" "$T/cxw.git"; printf 'gitdir: %s/.git/worktrees/\n' "$X/cx" > "$X/out/cxw/.git"
 check "a worktree pointer with no name makes the ladder incomplete" '( cd "$X/out/cxw" && bash "$ORDERS" ) | grep -q "The ladder is incomplete" && ! ( cd "$X/out/cxw" && bash "$ORDERS" --check >/dev/null )'
 cp "$T/cxw.git" "$X/out/cxw/.git"
+# bug: a worktree in a directory called "worktrees" was taken for a pointer with no name, and every order above it went
+git -C "$X/cx" worktree add -q "$X/out/worktrees" -b named
+check "a worktree in a directory called worktrees sees its repo's rung, and the ladder is whole" 'seen "$X/out/worktrees" "cx hold" && ! grep -q "incomplete" "$T/seen"'
 # bug: a stray objects/ folder inside a worktree's own git folder made the script take it for a whole repo and drop the repo rung
 mkdir "$X/cx/.git/worktrees/cxw/objects"
 check "a stray objects folder in a worktree's git folder does not hide the repo rung" 'seen "$X/out/cxw" "cx hold"'

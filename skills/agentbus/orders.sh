@@ -78,7 +78,7 @@ main_of() {  # main_of DIR -> MAIN: DIR if it is a main checkout, another direct
   case "$more|$x" in "|gitdir: "?*) x=${x#gitdir: } ;; *) unknown "$g" "cannot be read as a pointer to a git folder"; return ;; esac
   case "$x" in /*) ;; *) x="$1/$x" ;; esac
   while case "$x" in *//*) ;; *) false ;; esac; do x="${x%%//*}/${x#*//}"; done; x=${x%/}
-  case "$x" in */worktrees) unknown "$g" "is a worktree pointer with no name"; return ;; esac; case "${x##*/worktrees/}" in ""|*/*) return ;; esac   # no worktree's, or a submodule's inside a linked worktree
+  case "$x" in */worktrees) [ -f "$x/HEAD" ] || { unknown "$g" "is a worktree pointer with no name"; return; } ;; esac; case "${x##*/worktrees/}" in ""|*/*) return ;; esac   # no worktree's, or a submodule's inside a linked worktree
   [ -f "$x/commondir" ] || [ ! -d "$x/objects" ] || return 0   # a whole git folder that sits in a directory called worktrees
   [ -d "$x" ] || unknown "$g" "points to a place that is not there or cannot be seen"; p=${x%/worktrees/*}
   case "$p" in */.git|*/.git/modules/*) p=${p%/.git/modules/*}; p=${p%/.git}; MAIN=$(real "${p:-/}") ;;
