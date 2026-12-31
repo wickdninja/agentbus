@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
-# SessionStart hook: tell a starting session which orders are in force in this repo and which locks are held.
+# SessionStart hook: show a starting session the orders in force in this repo and the locks held.
 # Prints nothing outside a git checkout or in a repo with no .agentbus folder. Never blocks, never writes.
+# orders.sh caps each line at 300 characters and checks at most 100 orders; the line cap here is a second guard.
 dir=$(cd "$(dirname "$0")" && pwd)
 script="$dir/../skills/agentbus/orders.sh"; [ -f "$script" ] || script="$dir/orders.sh"
 [ -f "$script" ] || exit 0
-out=$(bash "$script" 2>/dev/null | head -c 6000)
-[ -n "$out" ] || exit 0
-printf 'agentbus: short-lived shared state for this repo. Lasting rules are in its instruction files, not here.\n%s\n' "$out"
+bash "$script" 2>/dev/null | head -n 160
 exit 0

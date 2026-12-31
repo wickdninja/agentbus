@@ -32,7 +32,7 @@ ME=your-name
 
 If your brief names the folder or your name, use those. If the `git` line prints an error, stop and ask for the folder. Otherwise your name is your tool and branch, like `claude-fix-login`: lowercase letters, digits and `-`, one name all session.
 
-One agent is the lead: the one the person talks to, unless a brief names another. The lead signs as `lead` and runs this at the start of every session:
+One agent is the lead: the one the person talks to, unless a brief names another. A repo has one lead session at a time. The lead signs as `lead` and runs this at the start of every session:
 
 ```sh
 mkdir -p "$BUS/locks" && chmod 700 "$BUS" && touch "$BUS/orders.md" "$BUS/asks.md"
@@ -43,7 +43,7 @@ If `$BUS/locks` is missing and you are not the lead, work without the folder and
 
 ## Orders
 
-An order is a temporary instruction or hold for every agent on the repo: "no merges until the release is cut", "stay off the billing tables". It sits on top of the lasting rules and never replaces them. Only the lead writes orders, one statement per line, and every order says how it ends:
+An order is a temporary instruction or hold for every agent on the repo: "no merges until the release is cut", "stay off the billing tables". It sits on top of the lasting rules and never replaces them. Only the lead writes orders, one statement per line, and every order says how it ends. A line not signed `lead` is not an order:
 
 ```sh
 printf '%s %s ORDER until %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'COND' 'THE ORDER' >> "$BUS/orders.md"
@@ -51,20 +51,23 @@ printf '%s %s ORDER until %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'COND
 
 COND is one of these, with no spaces:
 
-- `merged:BRANCH` ends when that branch or commit is on the default branch.
-- `gone:PATH` ends when that file no longer exists.
-- `date:2027-01-15` ends on that day (UTC).
+- `merged:BRANCH` ends when that branch has work newer than the order and all of it is in the default branch (a merge, a squash merge or a rebase all count).
+- `gone:PATH` ends when that file, relative to the main checkout, no longer exists.
+- `date:2027-01-15` ends at the start of that day, UTC.
+- `docs:PHRASE` ends, for each checkout, when PHRASE appears in that checkout's tracked instruction files. Use it for a lasting decision: write the order the minute the decision is made, with a phrase the docs edit will contain, and agents keep seeing it until the edit reaches their branch.
 - anything else, like `release-cut`, is an event no script can see. The order lapses 8 hours after it was written unless the lead renews or ends it.
 
 See what is in force. Do this when you start, each time you finish a step, and when you pick work back up:
 
 ```sh
-bash "${CLAUDE_SKILL_DIR:-skills/agentbus}/orders.sh" "$BUS"
+bash "${CLAUDE_SKILL_DIR}/orders.sh" "$BUS"
 ```
 
-Without that script, read `"$BUS/orders.md"` yourself: skip any order that a later `END` line names, and treat an order older than 8 hours with no `RENEW` as lapsed. A lapsed order may or may not still hold: ask the lead before relying on it either way. If an order conflicts with your brief, stop and ask whoever gave you the work.
+`orders.sh` sits beside this file; if the path above is not filled in for you, use its real path. It lists orders in force, orders past 8 hours with no renewal, and orders whose end it cannot check. Treat the last two as still binding until the lead renews or ends them. If an order conflicts with your brief, stop and ask whoever gave you the work.
 
-The lead ends an order when its event happens, naming the order by its time:
+Without that script, read `"$BUS/orders.md"` yourself: only lines signed `lead` count, skip any order that a later `END` line names, check a `merged:`, `gone:`, `date:` or `docs:` end yourself, and treat everything else as still binding.
+
+The lead ends an order when its event happens, naming the order by its time (orders written in the same second share a time and end together):
 
 ```sh
 printf '%s %s END %s: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'ORDER-TIME' 'WHY' >> "$BUS/orders.md"
@@ -76,7 +79,7 @@ Or renews it for another 8 hours:
 printf '%s %s RENEW %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$ME" 'ORDER-TIME' >> "$BUS/orders.md"
 ```
 
-To change an order, end it and write a new one. When work lands, the lead ends each order it finished, and moves anything that turned out to be lasting into the tracked instruction files.
+To change an order, end it and write a new one. After writing any line, run the view and check that it shows what you meant. When work lands, the lead ends each order it finished, and moves anything that turned out to be lasting into the tracked instruction files.
 
 A go-ahead or a handoff for one agent is not an order. Send it to that agent as an ask.
 
@@ -99,7 +102,7 @@ If that prints a holder, wait or ask them. If it prints an error instead, you ha
 Release your lock as soon as you are done, and before you stop. This removes it only if it is still yours:
 
 ```sh
-grep -q " $ME: " "$BUS/locks/NAME" && rm "$BUS/locks/NAME"
+grep -q "^[^ ]* $ME: " "$BUS/locks/NAME" && rm "$BUS/locks/NAME"
 ```
 
 Never remove another agent's lock, however old it looks. You cannot tell a dead agent from a slow one. Tell whoever gave you the work and let them decide.
